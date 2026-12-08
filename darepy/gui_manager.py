@@ -1,11 +1,16 @@
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, simpledialog
 import os, ast, shutil
 import webbrowser
 from pathlib import Path
 from datetime import datetime
 from ruamel.yaml import YAML
 import sys
+import json
+import queue
+import subprocess
+import threading
+import traceback
 
 # --- DYNAMIC PATH SETUP ---
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +65,7 @@ class DarePyGUI:
         self.notebook.pack(expand=True, fill="both", padx=10, pady=10)
 
         self.setup_console()
+        self.root.report_callback_exception = self.report_gui_exception
 
         if self.load_data():
             self.fill_notebook()
@@ -90,7 +96,11 @@ class DarePyGUI:
     def log_to_console(self, msg):
         self.console.insert(tk.END, f"{msg}\n")
         self.console.see(tk.END)
-        self.root.update()
+        self.root.update_idletasks()
+
+    def report_gui_exception(self, exception_type, value, trace):
+        self.console.insert(tk.END, "".join(traceback.format_exception(exception_type, value, trace)))
+        self.console.see(tk.END)
 
     def load_data(self):
         try:
@@ -839,52 +849,84 @@ class DarePyGUI:
             self.refresh_ui()
 
     def run_script(self, name):
-        """Runs scripts safely using Spyder's native workspace context runner or an observed background subprocess."""
-        if self.save_data():
-            script_path = os.path.normpath(os.path.join(script_dir, "codes", name))
-            if not os.path.exists(script_path):
-                script_path = os.path.normpath(os.path.join(script_dir, name))
+        """Stream GUI-launched script output without redirecting Spyder itself."""
+        active = getattr(self, '_active_process', None)
+        if active is not None:
+            self.log_to_console("A script is already running. Wait for it to finish before starting another.")
+            return
+        if not self.save_data():
+            return
+        script_path = os.path.join(script_dir, "codes", name)
+        if not os.path.isfile(script_path):
+            script_path = os.path.join(script_dir, name)
+        if not os.path.isfile(script_path):
+            messagebox.showerror("Error", f"Script not found: {script_path}")
+            return
+        self.log_to_console(f"RUNNING: {name}")
+        environment = os.environ.copy()
+        environment.update(PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        executable = sys.executable
+        if Path(executable).name.lower() == 'pythonw.exe':
+            executable = str(Path(executable).with_name('python.exe'))
+        try:
+            process = subprocess.Popen(
+                [executable, '-u', os.path.join(script_dir, 'gui_script_runner.py'),
+                 os.path.abspath(script_path), os.path.abspath(self.config_file)],
+                cwd=os.path.dirname(os.path.abspath(self.config_file)),
+                env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
+                bufsize=1, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except OSError as error:
+            self.log_to_console(f"Could not start {name}: {error}")
+            return
+        self._active_process = process
+        events = queue.Queue()
+        threading.Thread(target=self._read_script_output, args=(process, events), daemon=True).start()
+        self.check_process_status(process, name, events)
 
-            if os.path.exists(script_path):
-                self.log_to_console(f"🚀 RUNNING: {name}")
+    @staticmethod
+    def _read_script_output(process, events):
+        """Read pipes away from Tk; all widget updates stay on the UI thread."""
+        try:
+            for line in process.stdout:
+                if line.startswith('DAREPY_GUI_INPUT='):
+                    events.put(('input', json.loads(line.split('=', 1)[1])))
+                else:
+                    events.put(('output', line))
+        except Exception as error:
+            events.put(('output', f"Output reader error: {error}\n"))
+        finally:
+            process.stdout.close()
+            events.put(('done', process.wait()))
+
+    def check_process_status(self, process, script_name, events):
+        """Display live output, handle input dialogs and report the exit status."""
+        for _ in range(200):
+            try:
+                kind, value = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == 'output':
+                self.console.insert(tk.END, value)
+                self.console.see(tk.END)
+            elif kind == 'input':
+                self.log_to_console(value)
+                answer = simpledialog.askstring(script_name, value, parent=self.root)
                 try:
-                    from IPython import get_ipython
-                    ipy = get_ipython()
-                    if ipy:
-                        # Runs inside Spyder's console context cleanly (Blocking execution)
-                        ipy.run_line_magic('run', f'\"{script_path}\" \"{self.config_file}\"')
-                        self.refresh_ui()  # Refreshes right after execution finishes
-                        return
-                except:
-                    pass
-
-                # Asynchronous subprocess context execution loop
-                import subprocess
-                experiment_dir = os.path.dirname(os.path.abspath(self.config_file))
-
-                # Capture the process object instead of discarding it
-                process = subprocess.Popen(
-                    [sys.executable, script_path, self.config_file],
-                    cwd=experiment_dir,
-                    env=os.environ.copy()
-                )
-
-                # Start non-blocking polling sequence to see when the window closes
-                self.check_process_status(process, name)
-            else:
-                messagebox.showerror("Error", f"Target execution path module not found:\n{script_path}")
+                    process.stdin.write((answer if answer is not None else '') + '\n')
+                    process.stdin.flush()
+                except (OSError, ValueError) as error:
+                    self.log_to_console(f"Could not send response: {error}")
+            elif kind == 'done':
+                process.stdin.close()
+                self._active_process = None
+                if value == 0:
+                    self.log_to_console(f"FINISHED: {script_name}")
+                else:
+                    self.log_to_console(f"FAILED: {script_name} (exit code {value}). See the output above.")
                 self.refresh_ui()
-
-    def check_process_status(self, process, script_name):
-        """Periodically checks if the background process has closed, then refreshes the interface."""
-        # poll() returns None if process is running, or return code if completed
-        if process.poll() is None:
-            # Not finished yet; re-check again in 500ms (keeps main UI responsive)
-            self.root.after(500, lambda: self.check_process_status(process, script_name))
-        else:
-            # Process finished! Trigger layout reload engine
-            self.log_to_console(f"🏁 FINISHED: {script_name}. Reloading parameters...")
-            self.refresh_ui()
+                return
+        self.root.after(50, lambda: self.check_process_status(process, script_name, events))
 
 if __name__ == "__main__":
     root = tk.Tk()
