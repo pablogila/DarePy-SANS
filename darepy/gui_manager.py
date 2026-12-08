@@ -26,7 +26,8 @@ class DarePyGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("DarePy-SANS Control Panel")
-        self.root.geometry("1100x1000") # Slightly widened to comfortably hold dual buttons
+        self.root.geometry("1200x800")
+        self.root.minsize(1000, 650)
 
         self.config_file = None
 
@@ -61,10 +62,23 @@ class DarePyGUI:
         self.setup_styles()
         self.entries = {}
 
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(expand=True, fill="both", padx=10, pady=10)
+        # Both panels use the full height; uniform columns keep a 2:1 split.
+        self.root.rowconfigure(0, weight=1)
+        self.root.columnconfigure(0, weight=2, uniform='main_panels')
+        self.root.columnconfigure(1, weight=1, uniform='main_panels')
+        self.controls_panel = tk.Frame(self.root)
+        self.controls_panel.grid(row=0, column=0, sticky='nsew', padx=(10, 5), pady=10)
+        self.controls_panel.grid_propagate(False)
+        self.controls_panel.rowconfigure(0, weight=1)
+        self.controls_panel.columnconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(self.controls_panel)
+        self.notebook.grid(row=0, column=0, sticky='nsew')
 
         self.setup_console()
+        try:
+            self.root.state('zoomed')
+        except tk.TclError:
+            self.root.geometry(f"{self.root.winfo_screenwidth()}x{self.root.winfo_screenheight()}+0+0")
         self.root.report_callback_exception = self.report_gui_exception
 
         if self.load_data():
@@ -84,10 +98,11 @@ class DarePyGUI:
 
     def setup_console(self):
         c_frame = tk.LabelFrame(self.root, text="Console Output", padx=5, pady=5)
-        c_frame.pack(fill="x", side="bottom", padx=10, pady=5)
-        self.console = tk.Text(c_frame, height=8, bg="#1e1e1e", fg="#4CAF50",
+        self.console_panel = c_frame
+        c_frame.grid(row=0, column=1, sticky='nsew', padx=(5, 10), pady=10)
+        self.console = tk.Text(c_frame, width=1, height=1, bg="#1e1e1e", fg="#4CAF50",
                                font=("Consolas", 9), wrap="word")
-        self.console.pack(side="left", fill="x", expand=True)
+        self.console.pack(side="left", fill="both", expand=True)
         scrollbar = ttk.Scrollbar(c_frame, command=self.console.yview)
         scrollbar.pack(side="right", fill="y")
         self.console.config(yscrollcommand=scrollbar.set)
@@ -889,7 +904,9 @@ class DarePyGUI:
         """Read pipes away from Tk; all widget updates stay on the UI thread."""
         try:
             for line in process.stdout:
-                if line.startswith('DAREPY_GUI_INPUT='):
+                if line.startswith('DAREPY_GUI_CONFIRM='):
+                    events.put(('confirm', json.loads(line.split('=', 1)[1])))
+                elif line.startswith('DAREPY_GUI_INPUT='):
                     events.put(('input', json.loads(line.split('=', 1)[1])))
                 else:
                     events.put(('output', line))
@@ -909,9 +926,14 @@ class DarePyGUI:
             if kind == 'output':
                 self.console.insert(tk.END, value)
                 self.console.see(tk.END)
-            elif kind == 'input':
-                self.log_to_console(value)
-                answer = simpledialog.askstring(script_name, value, parent=self.root)
+            elif kind in ('input', 'confirm'):
+                if kind == 'confirm':
+                    self.log_to_console(value['message'])
+                    approved = messagebox.askyesno(value['title'], value['message'], parent=self.root, default='no')
+                    answer = 'y' if approved else 'n'
+                else:
+                    self.log_to_console(value)
+                    answer = simpledialog.askstring(script_name, value, parent=self.root)
                 try:
                     process.stdin.write((answer if answer is not None else '') + '\n')
                     process.stdin.flush()

@@ -337,21 +337,25 @@ def save_masks_to_yaml(yaml_path, distance_val, manager_obj):
         if sec not in config_dict['detector_geometry']:
             config_dict['detector_geometry'][sec] = {}
 
-    while True:
-        choice = input(f"Save these updated mask coordinates to config file for {dist_key}m? (y/n): ").strip().lower()
-        if choice in ['y', 'yes']:
-            config_dict['detector_geometry']['beamstopper_coordinates'][dist_key] = new_bs
-            if manager_obj.saved_trans:
-                config_dict['detector_geometry']['transmission_coordinates'][dist_key] = manager_obj.saved_trans
-            with open(yaml_path, 'w') as f:
-                if yaml_parser == 'ruamel':
-                    ryaml.dump(config_dict, f)
-                else:
-                    yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
-            print("[SUCCESS] Mask rules successfully saved.")
-            break
-        elif choice in ['n', 'no']:
-            break
+    from gui_confirmation import confirm_changes
+    geometry = config_dict['detector_geometry']
+    old_bs = geometry['beamstopper_coordinates'].get(dist_key, 'Not set')
+    old_trans = geometry['transmission_coordinates'].get(dist_key, 'Not set')
+    proposed_trans = manager_obj.saved_trans if manager_obj.saved_trans else old_trans
+    changes = [("Beamstop masks [pixels]", old_bs, new_bs),
+               ("Transmission area [pixels]", old_trans, proposed_trans)]
+    if confirm_changes("Save mask coordinates", dist_key, changes):
+        geometry['beamstopper_coordinates'][dist_key] = new_bs
+        if manager_obj.saved_trans:
+            geometry['transmission_coordinates'][dist_key] = manager_obj.saved_trans
+        with open(yaml_path, 'w') as f:
+            if yaml_parser == 'ruamel':
+                ryaml.dump(config_dict, f)
+            else:
+                yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
+        print("[SUCCESS] Mask rules successfully saved.")
+    else:
+        print("[CANCELLED] Mask coordinates unchanged.")
 
 # ==========================================
 # %% Main Execution Loop

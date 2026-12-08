@@ -308,8 +308,9 @@ def save_center_to_yaml(yaml_path, distance_val, manager):
         else:
             config_dict = yaml.safe_load(f) or {}
 
-    choice = input(f"Overwrite Center configuration for distance {dist_key}m with {new_center}? (y/n): ").strip().lower()
-    if choice in ['y', 'yes']:
+    from gui_confirmation import confirm_changes
+    current = config_dict.get('detector_geometry', {}).get('beam_center_guess', {}).get(dist_key, 'Not set')
+    if confirm_changes("Save beam centre", dist_key, [("Beam centre [pixels]", current, new_center)]):
         if 'detector_geometry' not in config_dict:
             config_dict['detector_geometry'] = {}
         if 'beam_center_guess' not in config_dict['detector_geometry']:

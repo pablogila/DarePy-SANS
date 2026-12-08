@@ -359,8 +359,12 @@ def confirm_and_save_to_yaml(yaml_path, distance_val, manager):
     print(f"\n--- Transmission Area ---\n  OLD: {old_trans}\n  NEW: {new_trans if new_trans is not None else 'Skipped'}")
     print(f"\n--- Beam Center ---\n  OLD: {old_center}\n  NEW: {new_center}\n")
 
+    from gui_confirmation import confirm_changes
+    changes = [("Beamstop masks [pixels]", old_bs, new_bs),
+               ("Transmission area [pixels]", old_trans, new_trans if new_trans is not None else old_trans),
+               ("Beam centre [pixels]", old_center, new_center)]
     while True:
-        choice = input("Overwrite these values in config_experiment.yaml? (y/n): ").strip().lower()
+        choice = 'y' if confirm_changes("Save mask and beam centre", dist_key, changes) else 'n'
         if choice in ['y', 'yes']:
             config['detector_geometry']['beamstopper_coordinates'][dist_key] = new_bs
             if new_trans is not None:

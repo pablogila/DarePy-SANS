@@ -4,6 +4,7 @@ Only the GUI uses this wrapper. Running caller scripts directly is unchanged.
 """
 import builtins
 import json
+import os
 import runpy
 import sys
 
@@ -21,6 +22,7 @@ def gui_input(prompt=""):
 def main():
     script, *arguments = sys.argv[1:]
     sys.argv = [script, *arguments]
+    os.environ["DAREPY_GUI_RUNNER"] = "1"
     builtins.input = gui_input
     runpy.run_path(script, run_name="__main__")
 
