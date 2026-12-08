@@ -11,6 +11,7 @@ import csv  # Replaced pandas with native csv
 import numpy as np
 import pickle
 from tabulate import tabulate
+from metadata_html import write_measurement_html
 from utils import find_hdf_by_identifier, parse_scan_list, load_hdf, create_analysis_folder, save_results, load_thickness
 
 def list_files(config, result):
@@ -65,45 +66,48 @@ def list_files(config, result):
     for file in files:
         scan_nr = int(re.findall(r"\D(\d{6})\D", file)[0])
 
-        if scan_nr not in exclude_files:
-            class_files['name_hdf'].append(file)
-            class_files['scan'].append(scan_nr)
-            class_files['date'].append(load_hdf(path_hdf_raw, file, 'date'))
-            class_files['start_time'].append(load_hdf(path_hdf_raw, file, 'start_time'))
-            class_files['end_time'].append(load_hdf(path_hdf_raw, file, 'end_time'))
-            class_files['att'].append(load_hdf(path_hdf_raw, file, 'att'))
-            class_files['beamstop_y'].append(load_hdf(path_hdf_raw, file, 'beamstop_y'))
-            class_files['coll_m'].append(load_hdf(path_hdf_raw, file, 'coll'))
-            class_files['time_s'].append(load_hdf(path_hdf_raw, file, 'time'))
-            class_files['moni_e4'].append(load_hdf(path_hdf_raw, file, 'moni'))
-            class_files['detx_m'].append(load_hdf(path_hdf_raw, file, 'detx'))
-            class_files['dety_m'].append(load_hdf(path_hdf_raw, file, 'dety'))
-            class_files['wl_A'].append(round(load_hdf(path_hdf_raw, file, 'wl')))
+        class_files['name_hdf'].append(file)
+        class_files['scan'].append(scan_nr)
+        class_files['date'].append(load_hdf(path_hdf_raw, file, 'date'))
+        class_files['start_time'].append(load_hdf(path_hdf_raw, file, 'start_time'))
+        class_files['end_time'].append(load_hdf(path_hdf_raw, file, 'end_time'))
+        class_files['att'].append(load_hdf(path_hdf_raw, file, 'att'))
+        class_files['beamstop_y'].append(load_hdf(path_hdf_raw, file, 'beamstop_y'))
+        class_files['coll_m'].append(load_hdf(path_hdf_raw, file, 'coll'))
+        class_files['time_s'].append(load_hdf(path_hdf_raw, file, 'time'))
+        class_files['moni_e4'].append(load_hdf(path_hdf_raw, file, 'moni'))
+        class_files['detx_m'].append(load_hdf(path_hdf_raw, file, 'detx'))
+        class_files['dety_m'].append(load_hdf(path_hdf_raw, file, 'dety'))
+        class_files['wl_A'].append(round(load_hdf(path_hdf_raw, file, 'wl')))
 
 
-            sample_name = load_hdf(path_hdf_raw, file, 'sample_name')
-            class_files['sample_name'].append(sample_name)
+        sample_name = load_hdf(path_hdf_raw, file, 'sample_name')
+        class_files['sample_name'].append(sample_name)
 
-            if config['experiment']['sample_environment']['electromagnet']:
-                class_files['B_T'].append(load_hdf(path_hdf_raw, file, 'mag_field'))
-            if config['experiment']['sample_environment']['water_bath']:
-                class_files['temp_WB'].append(load_hdf(path_hdf_raw, file, 'temp_WB'))
-                class_files['temp_S'].append(load_hdf(path_hdf_raw, file, 'temp_S'))
-            if config['experiment']['sample_environment']['syringe_pumps']:
-                class_files['flow_S1_ulps'].append(load_hdf(path_hdf_raw, file, 'flow_S1'))
-                class_files['flow_S2_ulps'].append(load_hdf(path_hdf_raw, file, 'flow_S2'))
-                class_files['flow_conti_ulps'].append(load_hdf(path_hdf_raw, file, 'flow_conti'))
+        if config['experiment']['sample_environment']['electromagnet']:
+            class_files['B_T'].append(load_hdf(path_hdf_raw, file, 'mag_field'))
+        if config['experiment']['sample_environment']['water_bath']:
+            class_files['temp_WB'].append(load_hdf(path_hdf_raw, file, 'temp_WB'))
+            class_files['temp_S'].append(load_hdf(path_hdf_raw, file, 'temp_S'))
+        if config['experiment']['sample_environment']['syringe_pumps']:
+            class_files['flow_S1_ulps'].append(load_hdf(path_hdf_raw, file, 'flow_S1'))
+            class_files['flow_S2_ulps'].append(load_hdf(path_hdf_raw, file, 'flow_S2'))
+            class_files['flow_conti_ulps'].append(load_hdf(path_hdf_raw, file, 'flow_conti'))
 
 
-            res = load_hdf(path_hdf_raw, file, 'counts')
-            class_files['frame_nr'].append(res.shape[0] if (res is not None and res.ndim > 2) else 1)
+        res = load_hdf(path_hdf_raw, file, 'counts')
+        class_files['frame_nr'].append(res.shape[0] if (res is not None and res.ndim > 2) else 1)
 
-            thickness = load_thickness(file, sample_name, config)
-            class_files['thickness_cm'].append(thickness)
+        thickness = load_thickness(file, sample_name, config)
+        class_files['thickness_cm'].append(thickness)
 
 
 
     path_dir_an = create_analysis_folder(config)
+    # HTML keeps all scans available for excluding and re-including.
+    write_measurement_html(os.path.join(path_dir_an, 'all_files.html'), class_files, exclude_files)
+    keep = [i for i, scan in enumerate(class_files['scan']) if scan not in exclude_files]
+    class_files = {key: [values[i] for i in keep] for key, values in class_files.items()}
     result['overview']['all_files'] = class_files
     save_results(path_dir_an, result)
     save_list_files(path_dir_an, path_dir_an, class_files, 'all_files')

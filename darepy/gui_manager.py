@@ -1,6 +1,8 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import os, ast, shutil
+import webbrowser
+from pathlib import Path
 from datetime import datetime
 from ruamel.yaml import YAML
 import sys
@@ -133,6 +135,15 @@ class DarePyGUI:
         except Exception as e:
             self.log_to_console(f"❌ SAVE ERROR: {e}")
             return False
+
+    def open_measurement_html(self):
+        base = Path(self.config_dict.get('analysis_paths', {}).get('project_base') or Path(self.config_file).resolve().parent)
+        add_id = self.config_dict.get('analysis_flags', {}).get('add_id', '')
+        filename = base / (f'analysis_{add_id}' if add_id else 'analysis') / 'all_files.html'
+        if not filename.is_file():
+            messagebox.showinfo("All files", "Run LIST ALL MEASUREMENTS first to create all_files.html.")
+            return
+        webbrowser.open(filename.resolve().as_uri())
 
     def _parse_string(self, raw_val):
         v = str(raw_val).strip()
@@ -329,14 +340,17 @@ class DarePyGUI:
         s1, f1 = self.create_scrollable_tab(self.notebook, "1. Global Setup")
         tk.Button(f1, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
-        tk.Button(f1, text="LIST ALL MEASUREMENTS (Metadata)", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
-                  command=lambda: self.run_script("caller_listing.py")).pack(side="left", fill="x", expand=True, padx=2)
         self.build_config_area(s1, "Analysis Paths", "analysis_paths")
         self.build_config_area(s1, "Instrument", "instrument_setup")
         self.build_config_area(s1, "Sample Environment", "sample_environment")
 
         s2, f2 = self.create_scrollable_tab(self.notebook, "2. Pipeline control")
         self.build_config_area(s2, "Pipeline Control", "pipeline_control")
+        tk.Button(f2, text="LIST ALL MEASUREMENTS", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
+                  command=lambda: self.run_script("caller_listing.py")).pack(side="left", fill="x", expand=True, padx=2)
+        tk.Button(f2, text="OPEN ALL FILES HTML", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
+                  command=self.open_measurement_html).pack(side="left", fill="x", expand=True, padx=2)
+
 
         # --- TAB 2: RENAME SAMPLES ---
         s3, f3 = self.create_scrollable_tab(self.notebook, "2. Rename Samples")

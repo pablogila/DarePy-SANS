@@ -4,6 +4,10 @@
 
 # 2. Ignore everything directly inside 'experiments'
 /experiments/*
+/diagnostics/*
+/output/*
+/tests/*
+/tmp/*
 
 # 3. Allow the folder itself
 !/experiments/default_exp/
