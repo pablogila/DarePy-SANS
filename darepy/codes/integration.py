@@ -365,8 +365,10 @@ def radial_integ(config, result, img1, file_name, det_str, ii, img1_variance=Non
         # 2. Get the physical bounds of the detector in Å^-1
         q_array_A = ai.qArray(shape = img1.shape) / 10.0  # Convert detector's nm^-1 to Å^-1
 
-        # Use only unmasked pixels to avoid bounds issues
-        active_pixels = q_array_A[mask == 0] if mask is not None else q_array_A
+        # Keep the q-bin boundaries fixed for this detector geometry. The
+        # intensity-dependent mask still selects contributing pixels, but must
+        # not move the bin centres between samples or exposures.
+        active_pixels = q_array_A[permanent_mask != 1]
         q_min_phys = active_pixels.min()
         q_max_phys = active_pixels.max()
 

@@ -238,7 +238,8 @@ def merging_data(
         min_logq_span=0.05,
         max_offset_fraction=0.98,
         required_improvement=0.30,
-        slope_passes=2
+        slope_passes=2,
+        common_q_export=False
     ):
     """
     Stitch scattering data from different detector distances.
@@ -413,6 +414,8 @@ def merging_data(
     # ================================================================
     # Loop over samples
     # ================================================================
+    from darepy.codes.merging_q_grid import grid_signature, common_measured_exports
+    exports = []
     for keys in merged_files:
 
         plt.close('all')
@@ -959,6 +962,16 @@ def merging_data(
         dq_final = dq_all[idx]
 
 
+        exports.append(dict(sample=keys, grid=grid_signature(merged_files[keys]),
+                            reference=reference_distance,
+                            data=np.column_stack((q_final, I_final, e_final, dq_final))))
+
+    if common_q_export:
+        common_measured_exports(exports)
+
+    for export in exports:
+        keys, reference_distance = export['sample'], export['reference']
+        q_final, I_final, e_final, dq_final = export['data'].T
         # ============================================================
         # Save data
         # ============================================================
@@ -971,6 +984,7 @@ def merging_data(
         header = (
             'q (A-1), I (1/cm), error, dq(A-1)\n'
             f'Overlap scaling reference: shortest usable detector distance = {reference_distance} m'
+            + ('\n' + export['grid_note'] if 'grid_note' in export else '')
         )
 
         np.savetxt(

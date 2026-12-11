@@ -19,6 +19,10 @@ root_dir = os.path.dirname(script_dir)
 if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
+from darepy.codes.merging_review_gui import MergingReview
+from darepy.codes.measurement_browser import MeasurementBrowser
+from darepy.codes.metadata_html import format_exclusion_selection, parse_exclusion_selection
+
 yaml = YAML()
 yaml.preserve_quotes = True
 
@@ -128,11 +132,19 @@ class DarePyGUI:
 
     def save_data(self):
         try:
+            if hasattr(self, 'measurement_view'):
+                if not self.measurement_view.valid():
+                    self.log_to_console('Correct the exclusion list before saving settings.')
+                    return False
+                parse_exclusion_selection(self.measurement_exclusions())
+                self.measurement_view.sync_from_config()
             # Update the dictionary from UI entries
             for s_key, keys in self.entries.items():
                 for path, entry in keys.items():
                     raw = entry.get()
                     actual = raw if isinstance(raw, bool) else self._parse_string(raw)
+                    if s_key == 'pipeline_control' and path == ('exclude_files',):
+                        actual = format_exclusion_selection(raw)
                     target = self.config_dict[s_key]
                     for p in path[:-1]:
                         if p not in target: target[p] = {}
@@ -150,6 +162,8 @@ class DarePyGUI:
             # Write the current file
             with open(self.config_file, 'w', encoding='utf-8') as f:
                 yaml.dump(self.config_dict, f)
+            if hasattr(self, 'measurement_view'):
+                self.measurement_view.save_html()
 
             self.log_to_console(f"✅ Settings saved to: {os.path.basename(self.config_file)}")
 
@@ -162,13 +176,19 @@ class DarePyGUI:
             return False
 
     def open_measurement_html(self):
-        base = Path(self.config_dict.get('analysis_paths', {}).get('project_base') or Path(self.config_file).resolve().parent)
-        add_id = self.config_dict.get('analysis_flags', {}).get('add_id', '')
-        filename = base / (f'analysis_{add_id}' if add_id else 'analysis') / 'all_files.html'
-        if not filename.is_file():
-            messagebox.showinfo("All files", "Run LIST ALL MEASUREMENTS first to create all_files.html.")
-            return
-        webbrowser.open(filename.resolve().as_uri())
+        self.notebook.select(self.pipeline_tab)
+        self.measurement_view.load()
+        self.root.after_idle(lambda: self.pipeline_scroll.yview_moveto(1))
+
+    def measurement_exclusions(self):
+        entry = self.entries.get('pipeline_control', {}).get(('exclude_files',))
+        return entry.get() if entry is not None else self.config_dict.get('pipeline_control', {}).get('exclude_files', '')
+
+    def set_measurement_exclusions(self, value):
+        entry = self.entries.get('pipeline_control', {}).get(('exclude_files',))
+        if entry is not None and entry.get() != value:
+            entry.delete(0, tk.END)
+            entry.insert(0, value)
 
     def _parse_string(self, raw_val):
         v = str(raw_val).strip()
@@ -228,6 +248,9 @@ class DarePyGUI:
             self.log_to_console(f"⚠️ Archiving warning: {e}")
 
     def refresh_ui(self):
+        if hasattr(self, 'merge_review') and self.merge_review.loaded:
+            self._merge_review_snapshot = (self.merge_review.analysis, self.merge_review.rows,
+                                           self.merge_review.dirty)
         try: main_idx = self.notebook.index("current")
         except: main_idx = 0
         sub_idx = 0
@@ -370,7 +393,19 @@ class DarePyGUI:
         self.build_config_area(s1, "Sample Environment", "sample_environment")
 
         s2, f2 = self.create_scrollable_tab(self.notebook, "2. Pipeline control")
+        self.pipeline_tab = self.notebook.tabs()[-1]
+        self.pipeline_scroll = s2.master
         self.build_config_area(s2, "Pipeline Control", "pipeline_control")
+        self.measurement_view = MeasurementBrowser(
+            s2, lambda: self.merging_analysis_directory() / 'all_files.html',
+            self.measurement_exclusions, self.set_measurement_exclusions, self.log_to_console)
+        self.measurement_view.pack(fill='both', expand=True, padx=10, pady=10)
+        exclusion_entry = self.entries.get('pipeline_control', {}).get(('exclude_files',))
+        if exclusion_entry is not None:
+            exclusion_entry.bind('<KeyRelease>', self.measurement_view.sync_from_config)
+            exclusion_entry.bind('<FocusOut>', self.measurement_view.sync_from_config)
+        tk.Button(f2, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
+                  command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
         tk.Button(f2, text="LIST ALL MEASUREMENTS", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
                   command=lambda: self.run_script("caller_listing.py")).pack(side="left", fill="x", expand=True, padx=2)
         tk.Button(f2, text="OPEN ALL FILES HTML", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
@@ -540,7 +575,7 @@ class DarePyGUI:
         tk.Button(f8, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
         tk.Button(f8, text="RUN DATA MERGING", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
-                  command=lambda: self.run_script("caller_merging.py")).pack(side="left", fill="x", expand=True, padx=2)
+                  command=self.run_reviewed_merging).pack(side="left", fill="x", expand=True, padx=2)
 
         top_f = tk.LabelFrame(s8, text="Merging Pipeline Controls", padx=10, pady=10, bg=bg)
         top_f.pack(fill="x", padx=10, pady=5)
@@ -558,10 +593,8 @@ class DarePyGUI:
             except Exception: pass
             return ""
 
-        if "_desc" in m_data:
-             tk.Label(top_f, text=str(m_data["_desc"]).strip(), font=("Arial", 12, "italic"),
-                      fg="#444", bg="#eef2f7", justify="left", anchor="w",
-                      padx=10, pady=8, wraplength=800).pack(fill="x", pady=(0, 10))
+        tk.Label(top_f, text="Step 1: review sample groups and measurements. Step 2: merge the reviewed selection.",
+                 bg=bg, anchor="w").pack(fill="x", pady=(0, 10))
 
         # Helper function to generate a consistent checkbox row for a step
         def create_step_checkbox(parent_frame, step_key):
@@ -582,19 +615,47 @@ class DarePyGUI:
         # ==========================================
         # STAGE 1: PLOTTING & CLIPPING
         # ==========================================
-        create_step_checkbox(top_f, 'run_step_1_plotting')
+        self.merge_review = MergingReview(top_f, self.merging_analysis_directory,
+                                         self.merging_exclusions, self.merging_skips, self.log_to_console)
+        self.merge_review.pack(fill='both', expand=True, pady=5)
+        snapshot = getattr(self, '_merge_review_snapshot', None)
+        if snapshot and snapshot[0] == self.merging_analysis_directory().resolve():
+            self.merge_review.analysis, self.merge_review.rows, self.merge_review.dirty = snapshot
+            self.merge_review.loaded = True
+            self.merge_review.populate()
 
         # Build the data clipping skip table right below Step 1
         self._build_merging_table(top_f, "Data Clipping (Skip Points)", "merging_settings")
+        for path, entry in self.entries['merging_settings'].items():
+            if path[0] in ('skip_start', 'skip_end'):
+                entry.bind('<KeyRelease>', lambda _: self.merge_review.show_plot())
+
+        common_q = tk.BooleanVar(master=self.root, value=m_data.get('common_q_export', True))
+        tk.Checkbutton(top_f, text="Export shared measured q points for matching input grids (no interpolation)",
+                       variable=common_q, bg=bg).pack(anchor='w', pady=5)
+        self.entries['merging_settings'][('common_q_export',)] = common_q
+        tk.Label(top_f, text="Matching files use the same q rows; points missing from any file are omitted from the group. "
+                 "Older shifted grids require radial integration again.", bg=bg, wraplength=950,
+                 justify='left', anchor='w').pack(fill='x')
 
         # ==========================================
         # STAGE 2: MERGING
         # ==========================================
-        create_step_checkbox(top_f, 'run_step_2_merging')
+        tk.Label(top_f, text="Step 2 uses the saved merging table. RUN DATA MERGING saves your current review first.",
+                 bg=bg, anchor='w').pack(fill='x', pady=5)
 
         # ==========================================
         # STAGE 3: MERGED SAMPLE BACKGROUND SUBTRACTION
         # ==========================================
+        s9, f9 = self.create_scrollable_tab(self.notebook, "8. Background subtraction")
+        tk.Button(f9, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
+                  command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
+        tk.Button(f9, text="RUN BACKGROUND SUBTRACTION", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
+                  command=lambda: self.run_script("caller_merging.py", ('--background-only',))).pack(side="left", fill="x", expand=True, padx=2)
+        top_f = tk.LabelFrame(s9, text="Background Subtraction Controls", padx=10, pady=10, bg=bg)
+        top_f.pack(fill="x", padx=10, pady=5)
+        tk.Label(top_f, text="Steps 3 and 4: subtract backgrounds from the existing merged curves.",
+                 bg=bg, anchor="w").pack(fill="x", pady=(0, 10))
         create_step_checkbox(top_f, 'run_step_3_sample_background')
 
         # Subsection frame for the selected merged background and its scaling
@@ -657,6 +718,47 @@ class DarePyGUI:
                 comment=cmt
             )
 
+
+    def merging_analysis_directory(self):
+        def value(section, key, default):
+            entry = self.entries.get(section, {}).get((key,))
+            return entry.get() if entry is not None else self.config_dict.get(section, {}).get(key, default)
+        base = value('analysis_paths', 'project_base', Path(self.config_file).resolve().parent)
+        add_id = value('analysis_flags', 'add_id', '')
+        return Path(base) / (f'analysis_{add_id}' if add_id else 'analysis')
+
+    def merging_exclusions(self):
+        from darepy.codes.utils import parse_scan_list
+        entry = self.entries.get('pipeline_control', {}).get(('exclude_files',))
+        value = entry.get() if entry is not None else self.config_dict.get('pipeline_control', {}).get('exclude_files', [])
+        return parse_scan_list(value)
+
+    def merging_skips(self):
+        result = []
+        for key in ('skip_start', 'skip_end'):
+            counts = dict(self.config_dict.get('merging_settings', {}).get(key, {}))
+            for path, entry in self.entries.get('merging_settings', {}).items():
+                if path[0] == key:
+                    count = int(entry.get())
+                    if count < 0:
+                        raise ValueError('Skip counts must be non-negative.')
+                    counts[path[1]] = count
+            result.append({float(distance): int(count) for distance, count in counts.items()})
+        return result
+
+    def run_reviewed_merging(self):
+        if getattr(self, '_active_process', None) is not None:
+            self.log_to_console('A script is already running. Wait for it to finish.')
+            return
+        try:
+            self.merging_skips()
+            if not any(row['included'] for row in self.merge_review.rows):
+                messagebox.showinfo('Merge review', 'Scan the measurements and include at least one curve first.')
+                return
+            if self.merge_review.save():
+                self.run_script('caller_merging.py', ('--merging-only',))
+        except ValueError as error:
+            messagebox.showerror('Merge review', str(error))
 
     def _build_merging_table(self, parent, title, m_key):
         bg = self.root.cget('bg')
@@ -863,7 +965,7 @@ class DarePyGUI:
             self.log_to_console(f"🗑️ REMOVED from {s_key}: {item_name}")
             self.refresh_ui()
 
-    def run_script(self, name):
+    def run_script(self, name, arguments=()):
         """Stream GUI-launched script output without redirecting Spyder itself."""
         active = getattr(self, '_active_process', None)
         if active is not None:
@@ -886,7 +988,7 @@ class DarePyGUI:
         try:
             process = subprocess.Popen(
                 [executable, '-u', os.path.join(script_dir, 'gui_script_runner.py'),
-                 os.path.abspath(script_path), os.path.abspath(self.config_file)],
+                 os.path.abspath(script_path), os.path.abspath(self.config_file), *arguments],
                 cwd=os.path.dirname(os.path.abspath(self.config_file)),
                 env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',

@@ -106,11 +106,13 @@ def list_files(config, result):
     path_dir_an = create_analysis_folder(config)
     # HTML keeps all scans available for excluding and re-including.
     write_measurement_html(os.path.join(path_dir_an, 'all_files.html'), class_files, exclude_files)
+    # Keep the editable inventory complete, including scans excluded from processing.
+    inventory = dict(class_files, excluded=[scan in exclude_files for scan in class_files['scan']])
+    save_list_files(path_dir_an, path_dir_an, inventory, 'all_files')
     keep = [i for i, scan in enumerate(class_files['scan']) if scan not in exclude_files]
     class_files = {key: [values[i] for i in keep] for key, values in class_files.items()}
     result['overview']['all_files'] = class_files
     save_results(path_dir_an, result)
-    save_list_files(path_dir_an, path_dir_an, class_files, 'all_files')
 
     save_file = os.path.join(path_dir_an, 'config.npy')
     with open(save_file, 'wb') as handle:

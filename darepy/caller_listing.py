@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import os
+import argparse
 
 # ==========================================
 # %% DYNAMIC PATH INJECTION
@@ -19,15 +20,7 @@ if codes_dir not in sys.path:
 from utils import load_config, load_instrument_registry
 import prepare_input as org
 
-# 4. Catch the YAML path sent by the GUI
-if len(sys.argv) > 1 and sys.argv[1].endswith('.yaml'):
-    CONFIG_FILE = sys.argv[1]
-    # NEW: Force the process to look in the directory where the YAML lives
-    experiment_dir = os.path.dirname(os.path.abspath(CONFIG_FILE))
-    os.chdir(experiment_dir)
-    print(f"📂 GUI Handoff: Working directory set to {experiment_dir}")
-else:
-    CONFIG_FILE = None
+from cli_config import add_options, normalize_paths, update_config
 
 def run_path_validation(configuration, ext_cfg):
     """
@@ -87,13 +80,20 @@ def run_listing(configuration, result):
     return class_files
 
 if __name__ == "__main__":
-    # Load the latest GUI settings
-    ext_cfg = load_config()
+    parser = argparse.ArgumentParser(description="List raw measurements and edit global exclusions without the GUI.")
+    add_options(parser)
+    parser.add_argument('--apply-exclusions', metavar='CSV', help='Apply the editable all_files.csv excluded flags to config.')
+    args = parser.parse_args()
+    normalize_paths(args)
+    ext_cfg = update_config(args, load_config(), inventory=True)
+    if args.config:
+        os.chdir(Path(args.config).parent)
 
     # Define the project path
     p_base = ext_cfg['analysis_paths']['project_base']
     path_dir = Path(p_base)
-    sample_environment = ext_cfg.get('sample_environment', {})
+    sample_environment = dict.fromkeys(('electromagnet', 'water_bath', 'syringe_pumps'), False)
+    sample_environment.update(ext_cfg.get('sample_environment', {}))
     # --- THE ROBUST CONFIGURATION ---
     configuration = {
         'experiment': {
@@ -103,9 +103,9 @@ if __name__ == "__main__":
             'path_dir': str(path_dir),
             'path_hdf_raw': ext_cfg['analysis_paths']['raw_data'],
             'scripts_dir': ext_cfg['analysis_paths']['scripts_dir'],
-            'add_id': ext_cfg['analysis_flags'].get('add_id', ''),
+            'add_id': ext_cfg.get('analysis_flags', {}).get('add_id', ''),
             'exclude_files': ext_cfg['pipeline_control'].get('exclude_files', []),
-            'force_reintegrate': ext_cfg['analysis_flags'].get('force_reintegrate', 0),
+            'force_reintegrate': ext_cfg.get('pipeline_control', {}).get('force_reintegrate', False),
         }
     }
 
@@ -122,10 +122,6 @@ if __name__ == "__main__":
         else:
             # KEEP GOING if paths are correct
             print("\n✨ Dry Run Successful! Path validation passed. Proceeding to scan...")
-    else:
-        # Initialize result container
+    if not is_dry_run or success:
         result = {'overview': {}}
-
-        # This will now run regardless of whether Dry Run was checked,
-        # as long as the validation didn't fail.
         run_listing(configuration, result)
