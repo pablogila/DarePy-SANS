@@ -251,7 +251,8 @@ def merging_data(
     4. If one curve is significantly flatter, try subtracting a
        constant background from that curve.
     5. Accept the subtraction only if the slope agreement improves.
-    6. Multiplicatively scale adjacent curves.
+    6. Keep the shortest usable detector distance at scale 1, then
+       multiplicatively scale adjacent distances from shortest to longest.
     7. Merge, sort and save.
 
     Parameters
@@ -819,20 +820,26 @@ def merging_data(
 
         print("\nMultiplicative stitching:")
 
-        for j in range(len(segments)):
+        # Use the physical distance, rather than q coverage, to choose
+        # the reference. Trimming can change which curve reaches highest q.
+        scaling_segments = sorted(segments, key=lambda segment: float(segment['det']))
+        reference_distance = scaling_segments[0]['det']
+        print(f"  Reference: shortest usable detector distance = {reference_distance} m")
+
+        for j in range(len(scaling_segments)):
 
             if j == 0:
 
                 print(
-                    f"  Det {segments[j]['det']}: "
+                    f"  Det {scaling_segments[j]['det']}: "
                     f"reference scale = 1"
                 )
 
                 continue
 
 
-            prev = segments[j - 1]
-            curr = segments[j]
+            prev = scaling_segments[j - 1]
+            curr = scaling_segments[j]
 
             qmin = max(
                 np.min(prev['q']),
@@ -962,7 +969,8 @@ def merging_data(
         )
 
         header = (
-            'q (A-1), I (1/cm), error, dq(A-1)'
+            'q (A-1), I (1/cm), error, dq(A-1)\n'
+            f'Overlap scaling reference: shortest usable detector distance = {reference_distance} m'
         )
 
         np.savetxt(
