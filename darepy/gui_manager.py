@@ -20,6 +20,7 @@ if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
 from darepy.codes.merging_review_gui import MergingReview
+from darepy.codes.config_compatibility import ensure_config_compatible
 from darepy.codes.measurement_browser import MeasurementBrowser
 from darepy.codes.metadata_html import format_exclusion_selection, parse_exclusion_selection
 
@@ -123,8 +124,8 @@ class DarePyGUI:
 
     def load_data(self):
         try:
-            with open(self.config_file, 'r', encoding='utf-8') as f:
-                self.config_dict = yaml.load(f)
+            self.config_dict = ensure_config_compatible(
+                self.config_file, notify=self.log_to_console, roundtrip=True)
             return True
         except Exception as e:
             self.log_to_console(f"[YAML LOAD ERROR] {e}")
@@ -371,7 +372,7 @@ class DarePyGUI:
                     opts = ["low_q", "high_q"]
 
                 w = ttk.Combobox(f, values=opts, state="readonly")
-                w.set(value)
+                w.set('' if value is None else value)
                 w.pack(anchor="w", ipady=2)
                 self.entries[config_key][path] = w
             else:
@@ -625,18 +626,28 @@ class DarePyGUI:
             self.merge_review.populate()
 
         # Build the data clipping skip table right below Step 1
-        self._build_merging_table(top_f, "Data Clipping (Skip Points)", "merging_settings")
+        self._build_merging_table(top_f, "Manual clipping (used only when automatic overlap is off)", "merging_settings")
         for path, entry in self.entries['merging_settings'].items():
             if path[0] in ('skip_start', 'skip_end'):
                 entry.bind('<KeyRelease>', lambda _: self.merge_review.show_plot())
 
         common_q = tk.BooleanVar(master=self.root, value=m_data.get('common_q_export', True))
-        tk.Checkbutton(top_f, text="Export shared measured q points for matching input grids (no interpolation)",
+        tk.Checkbutton(top_f, text="Align matching export q grids without cutting measured ranges (missing values = NaN)",
                        variable=common_q, bg=bg).pack(anchor='w', pady=5)
         self.entries['merging_settings'][('common_q_export',)] = common_q
-        tk.Label(top_f, text="Matching files use the same q rows; points missing from any file are omitted from the group. "
+        tk.Label(top_f, text="Matching files use the full measured q grid; missing points are NaN, never interpolated. "
                  "Older shifted grids require radial integration again.", bg=bg, wraplength=950,
                  justify='left', anchor='w').pack(fill='x')
+
+        detector_background = tk.BooleanVar(master=self.root, value=m_data.get('correct_detector_background', True))
+        automatic_overlap = tk.BooleanVar(master=self.root, value=m_data.get('automatic_overlap', True))
+        tk.Checkbutton(top_f, text="Automatically select overlap and clipping (ignore manual skip counts)",
+                       variable=automatic_overlap, command=lambda: self.merge_review.show_plot(),
+                       bg=bg).pack(anchor='w', pady=4)
+        self.entries['merging_settings'][('automatic_overlap',)] = automatic_overlap
+        tk.Checkbutton(top_f, text="Automatically fit detector background on longer-distance curves",
+                       variable=detector_background, bg=bg).pack(anchor='w', pady=4)
+        self.entries['merging_settings'][('correct_detector_background',)] = detector_background
 
         # ==========================================
         # STAGE 2: MERGING
@@ -734,6 +745,11 @@ class DarePyGUI:
         return parse_scan_list(value)
 
     def merging_skips(self):
+        automatic = self.entries.get('merging_settings', {}).get(('automatic_overlap',))
+        enabled = (automatic.get() if automatic is not None else
+                   self.config_dict.get('merging_settings', {}).get('automatic_overlap', True))
+        if enabled:
+            return {}, {}
         result = []
         for key in ('skip_start', 'skip_end'):
             counts = dict(self.config_dict.get('merging_settings', {}).get(key, {}))
@@ -752,6 +768,7 @@ class DarePyGUI:
             return
         try:
             self.merging_skips()
+            self.merge_review.check_overlaps()
             if not any(row['included'] for row in self.merge_review.rows):
                 messagebox.showinfo('Merge review', 'Scan the measurements and include at least one curve first.')
                 return

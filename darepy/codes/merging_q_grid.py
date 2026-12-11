@@ -48,19 +48,20 @@ def common_measured_exports(exports):
         arrays = [combine_repeated_q(export['data']) for export in group]
         common = arrays[0][:, 0]
         for array in arrays[1:]:
-            common = np.intersect1d(common, array[:, 0], assume_unique=True)
-        if not len(common):
-            raise ValueError('No common measured q points remain for: '
-                             + ', '.join(export['sample'] for export in group)
-                             + '. Adjust clipping or review the selected measurements; no export was written.')
+            common = np.union1d(common, array[:, 0])
         names = ', '.join(export['sample'] for export in group)
-        print(f'Common measured q grid: {len(common)} points for {names}')
+        print(f'Full measured q grid: {len(common)} positions for {names}; missing measurements remain NaN.')
         for export, array in zip(group, arrays):
-            retained = array[np.searchsorted(array[:, 0], common)]
+            # Extend the shorter export with explicit missing values. Never
+            # truncate another sample, interpolate intensities, or extrapolate.
+            retained = np.full((len(common), 4), np.nan)
+            retained[:, 0] = common
+            retained[np.searchsorted(common, array[:, 0]), 1:] = array[:, 1:]
             export['grid_note'] = (
-                f'Common measured q grid: {len(common)} points; samples: {names}; '
-                f'input rows: {len(export["data"])}; no interpolation/extrapolation; '
+                f'Full measured q grid: {len(common)} positions; samples: {names}; '
+                f'input rows: {len(export["data"])}; {len(common) - len(array)} unmeasured positions marked NaN; '
+                'no range truncation/interpolation/extrapolation; '
                 'exact repeated q points combined by measured uncertainties.')
-            print(f"  {export['sample']}: {len(export['data'])} input rows -> {len(retained)} shared measured points")
+            print(f"  {export['sample']}: {len(array)} measured points retained; {len(common) - len(array)} NaN gaps")
             export['data'] = retained
     return exports

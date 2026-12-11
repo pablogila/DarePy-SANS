@@ -1,0 +1,100 @@
+# Structural defaults only. Never put experiment-specific measurements here.
+analysis_paths:
+  _desc: Paths for the experiment, raw measurements and source code.
+  project_base: null
+  raw_data: null
+  scripts_dir: null
+  dry_run: false
+instrument_setup:
+  which_instrument: null
+sample_environment:
+  water_bath: false
+  electromagnet: false
+  syringe_pumps: false
+  rheometer: false
+pipeline_control:
+  _desc: Processing switches and global measurement exclusions.
+  force_reintegrate: false
+  wavelength: auto
+  target_detector_distances: all
+  exclude_files: ''
+  live_monitoring: false
+  monitor_interval: 10
+rename_samples:
+  files_change: []
+  add_subscript: ''
+  replace_with: ''
+plot_2d:
+  list_scan: []
+  clim: [0, 10]
+  plot_scale: log
+  enable_bg_subtraction: false
+  background_scan_nr: null
+  output_mode: individual_frames
+  gif_fps: 2
+  play_once: false
+beam_center_mask:
+  _desc: Select measured scans and determine geometry interactively.
+  scans: {}
+  semitransparent: true
+  clim: [0, 10]
+  plot_scale: log
+  scan_nr: null
+resolution_settings:
+  source_slit_shape: auto
+  source_slit_x: null
+  source_slit_y: null
+  sample_slit_shape: auto
+  sample_slit_x: null
+  sample_slit_y: null
+transmission_setup:
+  beamstop: semitransparent
+  empty_beam: EB
+  dist_trans_measurements: null
+physics_corrections:
+  _desc: Missing correction switches start disabled; review before processing.
+  normalize_to_monitor: true
+  subtract_dark_current: false
+  subtract_empty_cell: false
+  apply_flat_field: false
+  apply_transmission: false
+  normalize_to_thickness: false
+  perform_absolute_scaling: false
+  calculate_resolution_smearing: false
+calibration_samples:
+  dark_current: Cd
+  water: H2O
+  water_cell: EC_H2O
+  empty_cell: {}
+  thickness: {}
+detector_geometry:
+  _desc: Measured geometry by detector distance; fill using the geometry tools.
+  beam_center_guess: {}
+  beamstopper_coordinates: {}
+  transmission_coordinates: {}
+analysis_flags:
+  add_id: ''
+  save_plot_radial: false
+  integration_points: 100
+  add_plot_azimuthal: false
+  save_data_azimuthal: false
+  sectors_nr: 2
+  pixel_range_azim: '10:50'
+  save_2d_patterns: false
+  save_format_2d: nist_ascii
+merging_settings:
+  _desc: Review measurements, merge selected curves, then optionally subtract backgrounds.
+  run_step_1_plotting: true
+  skip_start: {}
+  skip_end: {}
+  run_step_2_merging: false
+  common_q_export: true
+  correct_detector_background: true # Positive constant offset fit on flatter longer-distance overlaps
+  automatic_overlap: true # Select fit ranges/transitions from full curves; ignore manual skip counts
+  run_step_3_sample_background: false
+  background_sample: ''
+  background_scale_region: low_q
+  background_scale_points: 10
+  run_step_4_incoherent: false
+  last_points_to_fit: 10
+  scale_subtraction: 1.0

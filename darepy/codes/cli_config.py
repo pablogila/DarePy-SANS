@@ -10,6 +10,7 @@ from metadata_html import format_exclusion_selection, parse_exclusion_selection
 
 def add_options(parser):
     parser.add_argument('config', nargs='?', help='Config YAML; omitted uses the active experiment.')
+    parser.add_argument('--check-config', action='store_true', help='Adapt/check the config and report changes without processing data.')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='Save a YAML value, e.g. merging_settings.skip_start[1.9]=5. Repeatable.')
     parser.add_argument('--include-scans', default='', metavar='SCANS', help='Comma-separated scans or inclusive ranges.')

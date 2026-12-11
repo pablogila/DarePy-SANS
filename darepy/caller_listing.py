@@ -86,6 +86,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     normalize_paths(args)
     ext_cfg = update_config(args, load_config(), inventory=True)
+    if args.check_config:
+        print('Configuration check complete. No measurements processed.')
+        raise SystemExit(0)
     if args.config:
         os.chdir(Path(args.config).parent)
 

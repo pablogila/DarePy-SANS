@@ -233,13 +233,15 @@ def merging_data(
         merged_files,
         skip_start,
         skip_end,
-        slope_tol=0.30,
-        min_overlap_points=8,
+        slope_tol=0.50,
+        min_overlap_points=6,
         min_logq_span=0.05,
         max_offset_fraction=0.98,
         required_improvement=0.30,
         slope_passes=2,
-        common_q_export=False
+        common_q_export=False,
+        correct_detector_background=True,
+        automatic_overlap=False
     ):
     """
     Stitch scattering data from different detector distances.
@@ -247,11 +249,11 @@ def merging_data(
     Procedure
     ---------
     1. Clean and trim each detector curve.
-    2. Sort detector curves from high-q to low-q.
-    3. Compare log-log slopes in overlapping q-regions.
-    4. If one curve is significantly flatter, try subtracting a
-       constant background from that curve.
-    5. Accept the subtraction only if the slope agreement improves.
+    2. Use the shortest usable distance as the fixed reference scale.
+    3. Try background fits while progressing towards longer distances.
+    4. When the longer-distance curve is flatter, fit its scale and a
+       positive constant background jointly against the measured reference.
+    5. Accept a significant subtraction only when residuals and slopes improve.
     6. Keep the shortest usable detector distance at scale 1, then
        multiplicatively scale adjacent distances from shortest to longest.
     7. Merge, sort and save.
@@ -259,11 +261,12 @@ def merging_data(
     Parameters
     ----------
     slope_tol : float
-        Minimum absolute difference between log-log slopes before
-        considering an additive-background correction.
+        Legacy argument retained for caller compatibility; no longer used.
+        Background fitting is attempted without a slope-difference threshold.
 
     min_overlap_points : int
-        Minimum number of points required in each curve in the overlap.
+        Minimum number of measured points required in the longer-distance
+        overlap. At least three reference support points are also required.
 
     min_logq_span : float
         Minimum overlap width in decades of log10(q).
@@ -279,8 +282,17 @@ def merging_data(
         0.30 means the mismatch must improve by at least 30%.
 
     slope_passes : int
-        Number of passes through adjacent detector pairs.
-        Two passes help when the middle detector is corrected.
+        Kept for compatibility: zero disables the additive correction.
+        Positive values enable a single shortest-to-longest sequence.
+
+    correct_detector_background : bool
+        Enable automatic joint scale/background fitting. Applied
+        corrections and their uncertainties are recorded in each output header.
+
+    automatic_overlap : bool
+        Select fit ranges and transitions from the complete measured curves,
+        ignoring manual skips. GUI/CLI callers enable this by default. False
+        preserves the historical direct-call behavior.
     """
 
     import os
@@ -288,116 +300,6 @@ def merging_data(
     import matplotlib.pyplot as plt
 
     from scipy.interpolate import interp1d
-    from scipy.optimize import minimize_scalar
-
-
-    # ================================================================
-    # Helper: log-log slope
-    # ================================================================
-    def loglog_slope(q, I, qmin, qmax):
-
-        mask = (
-            np.isfinite(q) &
-            np.isfinite(I) &
-            (q > 0) &
-            (I > 0) &
-            (q >= qmin) &
-            (q <= qmax)
-        )
-
-        if np.count_nonzero(mask) < min_overlap_points:
-            return None
-
-        q_fit = q[mask]
-        I_fit = I[mask]
-
-        logq = np.log10(q_fit)
-
-        # Do not determine slopes from an extremely narrow q interval
-        if np.ptp(logq) < min_logq_span:
-            return None
-
-        logI = np.log10(I_fit)
-
-        slope, intercept = np.polyfit(logq, logI, 1)
-
-        return slope
-
-
-    # ================================================================
-    # Helper: determine constant background
-    # ================================================================
-    def find_constant_for_target_slope(
-            q,
-            I,
-            qmin,
-            qmax,
-            target_slope
-        ):
-
-        mask = (
-            np.isfinite(q) &
-            np.isfinite(I) &
-            (q > 0) &
-            (I > 0) &
-            (q >= qmin) &
-            (q <= qmax)
-        )
-
-        q_fit = q[mask]
-        I_fit = I[mask]
-
-        if len(q_fit) < min_overlap_points:
-            return None, None
-
-        # Maximum subtraction allowed.
-        #
-        # It must remain below the minimum intensity in the overlap.
-        C_max = max_offset_fraction * np.min(I_fit)
-
-        if C_max <= 0:
-            return None, None
-
-        logq = np.log10(q_fit)
-
-        def objective(C):
-
-            corrected = I_fit - C
-
-            if np.any(corrected <= 0):
-                return 1e20
-
-            slope = np.polyfit(
-                logq,
-                np.log10(corrected),
-                1
-            )[0]
-
-            return (slope - target_slope)**2
-
-        result = minimize_scalar(
-            objective,
-            bounds=(0.0, C_max),
-            method='bounded',
-            options={
-                'xatol': max(C_max * 1e-8, 1e-15)
-            }
-        )
-
-        if not result.success:
-            return None, None
-
-        C = result.x
-
-        corrected = I_fit - C
-
-        new_slope = np.polyfit(
-            logq,
-            np.log10(corrected),
-            1
-        )[0]
-
-        return C, new_slope
 
 
     # ================================================================
@@ -415,8 +317,20 @@ def merging_data(
     # Loop over samples
     # ================================================================
     from darepy.codes.merging_q_grid import grid_signature, common_measured_exports
+    from darepy.codes.merging_checks import trim_measured_curve
+    from darepy.codes.detector_background import fit_detector_background, apply_detector_background
+    import json
     exports = []
     for keys in merged_files:
+
+        if automatic_overlap:
+            from darepy.codes.automatic_merging import automatic_merge
+            print(f'\nSample: {keys}')
+            result = automatic_merge(merged_files[keys],
+                                     correct_background=correct_detector_background and slope_passes > 0)
+            if result is not None:
+                exports.append(dict(sample=keys, grid=grid_signature(merged_files[keys]), **result))
+            continue
 
         plt.close('all')
         plt.ioff()
@@ -452,39 +366,11 @@ def merging_data(
 
             d_label = merged_files[keys]['det'][ii]
 
-            # --------------------------------------------------------
-            # Clean
-            # --------------------------------------------------------
-            mask = (
-                np.isfinite(q) &
-                np.isfinite(I) &
-                np.isfinite(e) &
-                (q > 0) &
-                (I > 0)
-            )
-
-            q = q[mask]
-            I = I[mask]
-            e = e[mask]
-            dq = dq[mask]
-
-            # --------------------------------------------------------
-            # YAML trimming
-            # --------------------------------------------------------
-            s_start = skip_start.get(d_label, 0)
-            s_end = skip_end.get(d_label, 0)
-
-            if s_end > 0:
-                end_idx = len(q) - s_end
-            else:
-                end_idx = len(q)
-
-            end_idx = max(0, end_idx)
-
-            q = q[s_start:end_idx]
-            I = I[s_start:end_idx]
-            e = e[s_start:end_idx]
-            dq = dq[s_start:end_idx]
+            # Clipping refers to original integrated-bin indices, just as in
+            # the GUI preview, rather than indices after dropping invalid bins.
+            data = trim_measured_curve(np.column_stack((q, I, e, dq)),
+                                       skip_start.get(d_label, 0), skip_end.get(d_label, 0))
+            q, I, e, dq = data.T
 
             if len(q) == 0:
 
@@ -503,7 +389,9 @@ def merging_data(
                 'I': I[idx],
                 'e': e[idx],
                 'dq': dq[idx],
-                'det': d_label
+                'det': d_label,
+                'scan': merged_files[keys].get('scan', [None] * num_segments)[ii],
+                'frame': merged_files[keys].get('frame', [None] * num_segments)[ii]
             })
 
 
@@ -538,282 +426,7 @@ def merging_data(
         )
 
 
-        # ============================================================
-        # STEP 1
-        #
-        # ADDITIVE BACKGROUND CORRECTION
-        #
-        # This is done BEFORE multiplicative scaling because scaling
-        # does not change the log-log slope, while an additive constant
-        # does.
-        # ============================================================
-
-        for slope_pass in range(slope_passes):
-
-            print(
-                f"\nSlope correction pass "
-                f"{slope_pass + 1}/{slope_passes}"
-            )
-
-            correction_made = False
-
-            for j in range(1, len(segments)):
-
-                seg_hi = segments[j - 1]
-                seg_lo = segments[j]
-
-                qmin = max(
-                    np.min(seg_hi['q']),
-                    np.min(seg_lo['q'])
-                )
-
-                qmax = min(
-                    np.max(seg_hi['q']),
-                    np.max(seg_lo['q'])
-                )
-
-                if qmax <= qmin:
-
-                    print(
-                        f"  No overlap: "
-                        f"{seg_hi['det']} / {seg_lo['det']}"
-                    )
-
-                    continue
-
-
-                slope_hi = loglog_slope(
-                    seg_hi['q'],
-                    seg_hi['I'],
-                    qmin,
-                    qmax
-                )
-
-                slope_lo = loglog_slope(
-                    seg_lo['q'],
-                    seg_lo['I'],
-                    qmin,
-                    qmax
-                )
-
-                if slope_hi is None or slope_lo is None:
-
-                    print(
-                        f"  Insufficient overlap for slope: "
-                        f"{seg_hi['det']} / {seg_lo['det']}"
-                    )
-
-                    continue
-
-
-                delta_slope = abs(
-                    slope_hi - slope_lo
-                )
-
-                print(
-                    f"  {seg_hi['det']} vs {seg_lo['det']} "
-                    f"| q = {qmin:.4g}-{qmax:.4g}"
-                )
-
-                print(
-                    f"      slopes: "
-                    f"{slope_hi:.3f}  /  "
-                    f"{slope_lo:.3f}"
-                )
-
-                print(
-                    f"      Δslope = "
-                    f"{delta_slope:.3f}"
-                )
-
-
-                # ----------------------------------------------------
-                # Slopes already sufficiently close
-                # ----------------------------------------------------
-                if delta_slope <= slope_tol:
-
-                    print(
-                        "      -> slopes compatible"
-                    )
-
-                    continue
-
-
-                # ----------------------------------------------------
-                # A positive constant background makes a decreasing
-                # curve flatter.
-                #
-                # Therefore this automatic correction is only sensible
-                # when both curves are decreasing.
-                # ----------------------------------------------------
-                if slope_hi >= 0 or slope_lo >= 0:
-
-                    print(
-                        "      -> WARNING: slope sign is not "
-                        "consistent with simple background flattening."
-                    )
-
-                    print(
-                        "         No automatic subtraction."
-                    )
-
-                    continue
-
-
-                # ----------------------------------------------------
-                # Find flatter curve
-                #
-                # Example:
-                #
-                # -0.5 is flatter than -3.0
-                # ----------------------------------------------------
-                if abs(slope_hi) < abs(slope_lo):
-
-                    flat_seg = seg_hi
-                    flat_slope = slope_hi
-                    target_slope = slope_lo
-                    flat_name = seg_hi['det']
-
-                else:
-
-                    flat_seg = seg_lo
-                    flat_slope = slope_lo
-                    target_slope = slope_hi
-                    flat_name = seg_lo['det']
-
-
-                # ----------------------------------------------------
-                # Find constant C such that slope(I-C)
-                # approaches the reference slope
-                # ----------------------------------------------------
-                C, corrected_slope = (
-                    find_constant_for_target_slope(
-                        flat_seg['q'],
-                        flat_seg['I'],
-                        qmin,
-                        qmax,
-                        target_slope
-                    )
-                )
-
-                if C is None:
-
-                    print(
-                        "      -> could not determine "
-                        "stable additive correction"
-                    )
-
-                    continue
-
-
-                mismatch_before = abs(
-                    flat_slope - target_slope
-                )
-
-                mismatch_after = abs(
-                    corrected_slope - target_slope
-                )
-
-
-                if mismatch_before > 0:
-
-                    improvement = (
-                        1.0 -
-                        mismatch_after /
-                        mismatch_before
-                    )
-
-                else:
-                    improvement = 0
-
-
-                print(
-                    f"      flatter curve: Det {flat_name}"
-                )
-
-                print(
-                    f"      candidate background C = "
-                    f"{C:.6g} cm^-1"
-                )
-
-                print(
-                    f"      corrected slope = "
-                    f"{corrected_slope:.3f}"
-                )
-
-                print(
-                    f"      improvement = "
-                    f"{100 * improvement:.1f}%"
-                )
-
-
-                # ----------------------------------------------------
-                # Accept only meaningful corrections
-                # ----------------------------------------------------
-                if improvement >= required_improvement:
-
-                    flat_seg['I'] = (
-                        flat_seg['I'] - C
-                    )
-
-                    # Error remains unchanged here.
-                    #
-                    # This assumes C is a deterministic correction.
-                    # If C has an uncertainty, it should be propagated
-                    # separately.
-
-                    # Remove points becoming <= 0
-                    valid = (
-                        np.isfinite(flat_seg['I']) &
-                        (flat_seg['I'] > 0)
-                    )
-
-                    removed = (
-                        len(flat_seg['I']) -
-                        np.count_nonzero(valid)
-                    )
-
-                    flat_seg['q'] = (
-                        flat_seg['q'][valid]
-                    )
-
-                    flat_seg['I'] = (
-                        flat_seg['I'][valid]
-                    )
-
-                    flat_seg['e'] = (
-                        flat_seg['e'][valid]
-                    )
-
-                    flat_seg['dq'] = (
-                        flat_seg['dq'][valid]
-                    )
-
-                    correction_made = True
-
-                    print(
-                        f"      -> ACCEPTED: "
-                        f"subtracting {C:.6g} cm^-1 "
-                        f"from Det {flat_name}"
-                    )
-
-                    if removed:
-                        print(
-                            f"         removed {removed} "
-                            f"non-positive points"
-                        )
-
-                else:
-
-                    print(
-                        "      -> rejected: additive constant "
-                        "does not sufficiently improve the match"
-                    )
-
-
-            if not correction_made:
-                break
-
+        background_records = []
 
         # ============================================================
         # STEP 2
@@ -843,6 +456,36 @@ def merging_data(
 
             prev = scaling_segments[j - 1]
             curr = scaling_segments[j]
+
+            # Fit and subtract a positive detector offset only from the longer
+            # distance. The shortest-distance absolute scale stays untouched.
+            if correct_detector_background and slope_passes > 0 and float(curr['det']) > float(prev['det']):
+                reference_data = np.column_stack([prev[key] for key in ('q', 'I', 'e', 'dq')])
+                current_data = np.column_stack([curr[key] for key in ('q', 'I', 'e', 'dq')])
+                fit, reason = fit_detector_background(
+                    reference_data, current_data,
+                    min_points=min_overlap_points,
+                    min_logq_span=min_logq_span, max_offset_fraction=max_offset_fraction,
+                    required_improvement=required_improvement)
+                if fit is not None:
+                    corrected = apply_detector_background(current_data, fit)
+                    curr['q'], curr['I'], curr['e'], curr['dq'] = corrected.T
+                    record = {key: value for key, value in fit.items() if key != 'covariance'}
+                    record.update(detector_m=float(curr['det']), reference_m=float(prev['det']),
+                                  scan=curr['scan'], frame=curr['frame'], reference_scan=prev['scan'],
+                                  model='I_out = scale * (I_in - offset)', offset_units='cm^-1 on input curve scale',
+                                  fit_method='robust weighted affine overlap',
+                                  uncertainty='fit parameter covariance propagated; correlated across q bins')
+                    record['parameter_covariance_A_B'] = fit['covariance'].tolist()
+                    background_records.append(record)
+                    print(f"  Det {curr['det']} scan {curr['scan']}: subtract detector background "
+                          f"{fit['offset']:.6g} +/- {fit['offset_error']:.3g}; "
+                          f"scale={fit['scale']:.6g} +/- {fit['scale_error']:.3g}; "
+                          f"q={fit['qmin']:.5g}-{fit['qmax']:.5g}; "
+                          f"overlap residual improvement={100 * fit['improvement']:.1f}%")
+                    continue
+                if reason:
+                    print(f"  Det {curr['det']}: no background correction ({reason}); using ordinary scaling.")
 
             qmin = max(
                 np.min(prev['q']),
@@ -962,7 +605,8 @@ def merging_data(
         dq_final = dq_all[idx]
 
 
-        exports.append(dict(sample=keys, grid=grid_signature(merged_files[keys]),
+        exports.append(dict(sample=keys, grid=grid_signature(merged_files[keys]), background_records=background_records,
+                            sources=[f"{segment['det']}m scan {segment['scan']} frame {segment['frame']}" for segment in segments if segment['scan'] is not None],
                             reference=reference_distance,
                             data=np.column_stack((q_final, I_final, e_final, dq_final))))
 
@@ -984,7 +628,13 @@ def merging_data(
         header = (
             'q (A-1), I (1/cm), error, dq(A-1)\n'
             f'Overlap scaling reference: shortest usable detector distance = {reference_distance} m'
+            + ('\nSelected inputs: ' + '; '.join(export['sources']) if export['sources'] else '')
             + ('\n' + export['grid_note'] if 'grid_note' in export else '')
+            + ('\nAutomatic overlap selection: ' + json.dumps(export['automatic_selection'], sort_keys=True)
+               if 'automatic_selection' in export else '')
+            + ('\n' + '\n'.join('Detector background correction: ' + json.dumps(record, sort_keys=True)
+                                   for record in export['background_records'])
+               if export['background_records'] else '\nDetector background correction: not applied')
         )
 
         np.savetxt(
@@ -1275,6 +925,7 @@ def subtract_merged_background(
         np.isfinite(q_bg) & np.isfinite(I_bg) & np.isfinite(e_bg) &
         (q_bg > 0)
     )
+    missing_bg_q = q_bg[np.isfinite(q_bg) & (q_bg > 0) & ~bg_mask]
     q_bg, I_bg, e_bg = q_bg[bg_mask], I_bg[bg_mask], e_bg[bg_mask]
 
     if len(q_bg) < 2:
@@ -1335,6 +986,11 @@ def subtract_merged_background(
         q, I, e = q[order], I[order], e[order]
         bg_I_at_q = bg_I_interp(q)
         bg_e_at_q = bg_e_interp(q)
+        # Aligned exports deliberately mark missing measurements as NaN.
+        # Do not bridge those explicit gaps during background subtraction.
+        missing = np.isin(q, missing_bg_q)
+        bg_I_at_q[missing] = np.nan
+        bg_e_at_q[missing] = np.nan
 
         overlap = np.isfinite(bg_I_at_q) & np.isfinite(bg_e_at_q)
         if np.count_nonzero(overlap) < 2:

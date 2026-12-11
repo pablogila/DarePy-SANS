@@ -54,6 +54,9 @@ normalize_paths(args)
 if args.background_only and (args.refresh_table or args.apply_table or args.include_scans or args.exclude_scans):
     parser.error('Merge-selection edits cannot be combined with --background-only.')
 ext_cfg = update_config(args, load_config())
+if args.check_config:
+    print('Configuration check complete. No curves processed.')
+    raise SystemExit(0)
 # Saved figures are non-interactive; command-line callers must not require Tk or Qt.
 import matplotlib
 matplotlib.use('Agg')
@@ -105,8 +108,9 @@ raw_skip_start = m_set.get('skip_start', {})
 raw_skip_end = m_set.get('skip_end', {})
 
 # This gracefully handles if the YAML provided '1.6' (str), 1.6 (float), or 6 (int)
-skip_start = {float(k): int(v) for k, v in raw_skip_start.items()}
-skip_end = {float(k): int(v) for k, v in raw_skip_end.items()}
+automatic_overlap = bool(m_set.get('automatic_overlap', True))
+skip_start = {} if automatic_overlap else {float(k): int(v) for k, v in raw_skip_start.items()}
+skip_end = {} if automatic_overlap else {float(k): int(v) for k, v in raw_skip_end.items()}
 
 # ==========================================
 # FUNCTION 1: INITIAL OVERLAY & NOISE CHECK
@@ -130,7 +134,9 @@ else:
 if m_set.get('run_step_2_merging', True):
     print(f"\n[STEP 2] Stitching raw segments (Applying Skips)...")
     pp.merging_data(path_dir_an, merged_files, skip_start, skip_end,
-                    common_q_export=bool(m_set.get('common_q_export', True)))
+                    common_q_export=bool(m_set.get('common_q_export', True)),
+                    correct_detector_background=bool(m_set.get('correct_detector_background', True)),
+                    automatic_overlap=automatic_overlap)
 else:
     print(f"\n[SKIP] Step 2: Raw merging disabled.")
 # ==========================================

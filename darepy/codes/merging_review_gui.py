@@ -22,6 +22,9 @@ class MergingReview(ttk.Frame):
         self.preview = None
         self.dirty = False
         self._html_pending = None
+        self._checks_pending = None
+        self._last_check_key = None
+        self.diagnostics = []
         actions = ttk.Frame(self)
         actions.pack(fill='x', pady=5)
         for text, command in [('1. Scan / refresh measurements', self.scan),
@@ -64,6 +67,9 @@ class MergingReview(ttk.Frame):
         ttk.Label(self.plot_panel, text='Select a sample or measurement to see its curves.', wraplength=300).pack(padx=10, pady=20)
         self.status = tk.StringVar(value='Step 1: scan integrated files, review selections, then save the merging table.')
         ttk.Label(self, textvariable=self.status, wraplength=1000).pack(fill='x', pady=5)
+        self.check_status = tk.StringVar(value='Overlap notices appear here after scanning or editing clipping.')
+        ttk.Label(self, textvariable=self.check_status, wraplength=1000,
+                  foreground='#8a5800', justify='left').pack(fill='x', pady=4)
         ttk.Label(self, text='Exposure comes from existing metadata. Multi-frame runs show the mean per frame (≈); — means unavailable.',
                   wraplength=1000).pack(anchor='w')
 
@@ -115,6 +121,47 @@ class MergingReview(ttk.Frame):
                         f"{sum(row['included'] for row in self.rows)} included · distances: "
                         + ', '.join(f'{d:g} m' for d in expected) + (' · unsaved review' if self.dirty else ' · table saved'))
         self.schedule_html()
+        self.schedule_checks()
+
+    def schedule_checks(self):
+        if not self.loaded:
+            return
+        if self._checks_pending is not None:
+            self.after_cancel(self._checks_pending)
+        self._checks_pending = self.after(300, self.check_overlaps)
+
+    def check_overlaps(self, force=False):
+        if self._checks_pending is not None:
+            self.after_cancel(self._checks_pending)
+        self._checks_pending = None
+        if not self.loaded:
+            return []
+        try:
+            starts, ends = self.skips()
+            excluded = set(self.exclusions())
+            audit_rows = [dict(row, blocked=row['scan'] in excluded,
+                               included=row['included'] and row['scan'] not in excluded) for row in self.rows]
+            files = []
+            for row in audit_rows:
+                stat = (self.analysis / row['file']).stat()
+                files.append((row['file'], row['included'], row['blocked'], stat.st_mtime_ns, stat.st_size))
+            key = (self.analysis, tuple(files), tuple(sorted(starts.items())), tuple(sorted(ends.items())))
+            if key == self._last_check_key and not force:
+                return self.diagnostics
+            from .merging_checks import review_diagnostics
+            self.diagnostics = review_diagnostics(self.analysis, audit_rows, starts, ends)
+            self._last_check_key = key
+        except Exception as error:
+            self.diagnostics = [dict(severity='warning', text=f'Could not check overlap: {error}. Merging is not blocked by this notice.')]
+        if self.diagnostics:
+            messages = [item['text'] for item in self.diagnostics]
+            self.check_status.set('\n'.join(messages[:3]) +
+                                  (f'\n{len(messages) - 3} more overlap notices in the console.' if len(messages) > 3 else ''))
+            for text in messages:
+                self.log(text)
+        else:
+            self.check_status.set('Neighbouring detector distances share a q region after clipping.')
+        return self.diagnostics
 
     def schedule_html(self):
         if not self.loaded:
@@ -137,6 +184,8 @@ class MergingReview(ttk.Frame):
             self.log(f'Could not save the merge-review HTML: {error}')
 
     def destroy(self):
+        if self._checks_pending is not None:
+            self.after_cancel(self._checks_pending)
         if self._html_pending is not None:
             self.after_cancel(self._html_pending)
         super().destroy()
@@ -187,6 +236,7 @@ class MergingReview(ttk.Frame):
                 messagebox.showerror('Load merging table', str(error), parent=self)
 
     def show_plot(self):
+        self.schedule_checks()
         items = self.tree.selection()
         if not items:
             return

@@ -252,7 +252,9 @@ merging_settings:
     1.9: 0
   
   run_step_2_merging: false       # Merge overlapping regions
-  
+  correct_detector_background: true # Fit a positive offset on flatter longer-distance overlaps
+  automatic_overlap: true # Select overlap and clipping from data, ignoring manual skips
+
   run_step_3_sample_background: true
   background_sample: EC
   background_scale: 0.8
@@ -264,4 +266,4 @@ merging_settings:
   run_step_4_incoherent: false    # Fit and subtract flat incoherent background
   last_points_to_fit: 10 # Points used for Porod/Background estimation
   scale_subtraction: 0.9  # by how much should the calculated incoherent background be scaled before subtraction
-  
+

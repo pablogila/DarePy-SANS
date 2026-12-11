@@ -80,6 +80,53 @@ python darepy/caller_merging.py $cfg --background-only
 Globally excluded scans cannot be re-enabled by the merging table. Use
 `caller_listing --include-scans` to remove the global exclusion first.
 
+With `merging_settings.common_q_export` enabled, matching input grids use the
+union of their measured q positions. Longer curves retain their full range;
+shorter exports contain explicit `NaN` intensity/error/resolution gaps. These
+are missing measurements, not interpolated or extrapolated intensities. Use
+finite values present in both curves when subtracting them. Exact repeated q
+measurements are combined with propagated uncertainties.
+
+Tab 7 gives a nonblocking notice when neighbouring detector distances have no
+common measured q region. With automatic overlap selection off, the notice
+uses manual clipping. Merged headers record the selected scans and frames.
+
+`merging_settings.automatic_overlap` is enabled by default in GUI and CLI.
+It ignores manual skip counts and starts from the complete selected radial
+measurements. The broadest supported overlap is preferred; smaller edge-trimmed
+intervals are tried only if the complete interval cannot support a fit. A
+transition needs three consecutive agreeing reference bins. Only the longer
+distance is used below that transition; the shorter distance is used above
+it, avoiding export of background-dominated long-distance tails. If no verified
+transition exists, merging continues with a warning and retains the overlap.
+No artificial bridge or resampling is used. Headers record the fit interval,
+transition q, retained range and excluded edge counts for each distance.
+In automatic mode the review preview displays the full input curves; the
+resulting automatic cuts are recorded when step 2 runs. Disabling this option
+restores manual clipping, whose counts refer to original integration-bin indices.
+
+During step 2, `merging_settings.correct_detector_background` enables a
+positive constant detector-background correction on longer-distance curves.
+Fits are attempted automatically without a slope-difference threshold.
+A robust joint fit uses `I_long = A * I_reference + B`, then applies
+`(I_long - B) / A` to the longer-distance curve. The shortest-distance scale
+stays fixed. Fits need measured overlap, a significant positive offset,
+constrained parameters, and improved residual agreement; otherwise ordinary
+scaling continues. Automatic fitting allows signed residuals in weak bins:
+the offset is not capped by the smallest noisy observation. This empirical correction
+cannot identify the physical source of a discrepancy or repair arbitrary
+q-dependent backgrounds.
+The former `background_slope_threshold` setting is no longer read; an existing
+value in an older experiment config is retained as an unused report field.
+
+Applied corrections are recorded in merged headers with scans, reference
+distance, offset and scale uncertainties, overlap bounds, and fit covariance.
+Exported errors include the fitted parameter uncertainty, which is correlated
+across q bins. Narrow overlap can therefore give large scaling uncertainties
+even when a visible edge bump is reduced. The broad overlap improves
+identifiability but does not establish the physical source of the offset.
+No additional q points are invented.
+
 Edit YAML directly, or use repeatable `--set KEY=VALUE` options on either caller.
 Values use YAML syntax. Use brackets for numeric detector-distance keys:
 
@@ -89,11 +136,37 @@ python darepy/caller_listing.py $cfg --set "pipeline_control.force_reintegrate=t
 ```
 
 Explicit edits are validated before replacing the configuration, preserving its
-comments. Ordinary runs do not rewrite it. Without a processing-mode option,
+comments. Without a processing-mode option,
 `caller_merging` follows the enabled steps in `merging_settings`: step 1 now
 refreshes the review table without generating batch preview figures. Both callers
 provide `--help`. If `analysis_flags.add_id` is set, outputs use
 `analysis_<add_id>` instead of `analysis`.
+
+### Configuration compatibility and experiment report
+
+The GUI and all callers share a compatibility check whenever they load a config.
+Missing fields are added using the structural defaults in
+`darepy/codes/config_defaults.yaml`; existing values, comments, sample/distance
+mappings and extra fields are retained. Extra fields are reported as possibly
+unused rather than deleted. Measured beam centres, masks, scan numbers and sample
+thicknesses are never copied from the example experiment. Missing measured values
+remain empty and are listed for review; missing processing switches use conservative
+defaults.
+
+The first adaptation prints a summary in the GUI console or terminal. The config
+itself stores the schema version, added-field history, possibly unused fields and
+review reminders under `_darepy_config_report`, so it can remain the experiment's
+report without additional report files. Unchanged checks are silent and do not
+rewrite the YAML. A later missing field, new extra field or updated schema triggers
+another reported check. Incompatible value types are flagged and preserved for
+manual review.
+
+To check/adapt a config without processing measurements:
+
+```powershell
+python darepy/caller_listing.py $cfg --check-config
+# The same option is available in caller_merging.py.
+```
 
 ---
 
