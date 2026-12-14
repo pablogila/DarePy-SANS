@@ -8,6 +8,7 @@
 /output/*
 /tests/*
 /tmp/*
+*/__pycache__/*
 
 # 3. Allow the folder itself
 !/experiments/default_exp/
