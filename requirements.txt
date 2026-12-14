@@ -1,6 +1,6 @@
-h5py==3.9.0
+h5py==3.16.0
 ipython>=8.15.0
-matplotlib==3.7.2
+matplotlib==3.11.2
 numpy==1.26.4
 Pillow==12.3.0
 pyFAI==2026.5.0
