@@ -137,7 +137,7 @@ calibration_samples:
     Keywords in raw data used to identify standard measurements.
   dark_current: Cd # Background noise run (Cadmium)
   water: H2O       # Standard used for absolute calibration (H2O)
-  water_cell: EC_H2O # Empty container for the water used as a standard for absolutre calibration
+  water_cell: EC_H2O # Empty container for the water used as a standard for absolute calibration
   empty_cell:
     default: EC     # Default container background for all samples
   thickness:       # Sample thickness (cm) per sample name
