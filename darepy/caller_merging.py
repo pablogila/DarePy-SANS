@@ -3,7 +3,7 @@
 DarePy-SANS: Post-Processing & Merging Caller
 Orchestrates a 4-step modular pipeline:
 1. Overlay/Noise Analysis, 2. Stitched Merging,
-3. Scaled Sample-Background Subtraction, 4. Incoherent Subtraction
+3. Reviewed fixed-factor Solvent Subtraction, 4. Incoherent Subtraction
 """
 
 import sys
@@ -46,13 +46,19 @@ add_options(parser)
 modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--merging-only', action='store_true', help='Run step 2 using the saved review table.')
 modes.add_argument('--background-only', action='store_true', help='Run enabled background steps 3 and 4 only.')
+modes.add_argument('--solvent-only', action='store_true', help='Run reviewed solvent subtraction only; leave incoherent subtraction for later.')
+modes.add_argument('--incoherent-only', action='store_true', help='Run step 4 only on reviewed, completed solvent-subtraction outputs.')
 modes.add_argument('--review-only', action='store_true', help='Create/save CSV and HTML review tables, without merging or plotting.')
+modes.add_argument('--background-review-only', action='store_true', help='Create/refresh the editable solvent subtraction CSV, without processing curves.')
+parser.add_argument('--apply-background-table', metavar='CSV', help='Import an edited solvent subtraction table.')
 parser.add_argument('--refresh-table', action='store_true', help='Refresh the inventory, preserving choices; accept missing-file removal.')
 parser.add_argument('--apply-table', metavar='CSV', help='Use selections from an edited merging CSV.')
 args = parser.parse_args()
 normalize_paths(args)
-if args.background_only and (args.refresh_table or args.apply_table or args.include_scans or args.exclude_scans):
-    parser.error('Merge-selection edits cannot be combined with --background-only.')
+if (args.background_only or args.background_review_only or args.incoherent_only or args.solvent_only) and (args.refresh_table or args.apply_table or args.include_scans or args.exclude_scans):
+    parser.error('Merge-selection edits cannot be combined with background processing modes.')
+if args.apply_background_table and not (args.background_only or args.background_review_only or args.solvent_only):
+    parser.error('Use --apply-background-table with a solvent/background mode.')
 ext_cfg = update_config(args, load_config())
 if args.check_config:
     print('Configuration check complete. No curves processed.')
@@ -72,12 +78,25 @@ if scripts_dir not in sys.path:
 
 
 m_set = dict(ext_cfg.get('merging_settings', {}))
+if args.background_review_only or args.apply_background_table:
+    from darepy.codes import solvent_subtraction as solvent
+    selection = solvent.read_table(args.apply_background_table) if args.apply_background_table else None
+    rows = solvent.discover(path_dir_an, selection, m_set.get('background_references', []))
+    print('Solvent subtraction table:', solvent.save_table(path_dir_an, rows))
+    if args.background_review_only:
+        raise SystemExit(0)
 # GUI tabs run independently; direct calls without a mode retain all enabled steps.
-run_merging = not args.background_only
+run_merging = not (args.background_only or args.incoherent_only or args.solvent_only)
 run_background = not args.merging_only
 if not run_merging:
     m_set['run_step_1_plotting'] = False
     m_set['run_step_2_merging'] = False
+if args.incoherent_only:
+    m_set['run_step_3_sample_background'] = False
+    m_set['run_step_4_incoherent'] = True
+if args.solvent_only:
+    m_set['run_step_3_sample_background'] = True
+    m_set['run_step_4_incoherent'] = False
 if not run_background:
     m_set['run_step_3_sample_background'] = False
     m_set['run_step_4_incoherent'] = False
@@ -140,30 +159,22 @@ if m_set.get('run_step_2_merging', True):
 else:
     print(f"\n[SKIP] Step 2: Raw merging disabled.")
 # ==========================================
-# FUNCTION 3: AUTOMATIC MERGED-SAMPLE BACKGROUND SUBTRACTION
+# FUNCTION 3: REVIEWED FIXED-FACTOR SOLVENT SUBTRACTION
 # ==========================================
 sample_background_applied = False
+solvent_output_files = None
+processing_failed = False
 step_3_requested = m_set.get('run_step_3_sample_background', False)
 
 if step_3_requested:
-    background_sample = m_set.get('background_sample', None)
-    background_scale_region = str(m_set.get('background_scale_region', 'low_q')).strip().lower()
-    background_scale_points = int(m_set.get('background_scale_points', 10))
-
-    if not background_sample:
-        print("\n[ERROR] Step 3 enabled but 'background_sample' is not defined in merging_settings.")
-    else:
-        print(
-            f"\n[STEP 3] Subtracting merged background '{background_sample}' "
-            f"with automatic per-sample scaling from the {background_scale_region} "
-            f"region ({background_scale_points} points)..."
-        )
-        sample_background_applied = pp.subtract_merged_background(
-            path_dir_an,
-            background_sample=background_sample,
-            background_scale_region=background_scale_region,
-            background_scale_points=background_scale_points,
-        )
+    from darepy.codes import solvent_subtraction as solvent
+    print('\n[STEP 3] Applying the reviewed solvent table (fixed factors 0–1; no fitted scaling).')
+    try:
+        solvent_output_files = solvent.run(path_dir_an)
+        sample_background_applied = bool(solvent_output_files)
+    except (ValueError, OSError) as error:
+        print(f'[SOLVENT ERROR] {error}')
+        processing_failed = True
 else:
     print("\n[SKIP] Step 3: Sample-background subtraction disabled.")
 
@@ -177,18 +188,30 @@ if m_set.get('run_step_4_incoherent', False):
             "Residual incoherent subtraction was not run on uncorrected data."
         )
     else:
+        if not sample_background_applied:
+            from darepy.codes import solvent_subtraction as solvent
+            try:
+                solvent_output_files = solvent.current_outputs(path_dir_an)
+                sample_background_applied = True
+            except (ValueError, OSError) as error:
+                raise SystemExit(f'[INCOHERENT] {error}')
         last_points = int(m_set.get('last_points_to_fit', 10))
         scale_subtraction = float(m_set.get('scale_subtraction', 1.0))
         print(f"\n[STEP 4] Subtracting residual incoherent background (Last {last_points} pts)...")
-        pp.subtract_incoherent(
+        incoherent_completed = pp.subtract_incoherent(
             path_dir_an,
             scale_subtraction,
             initial_last_points_fit=last_points,
             use_sample_background=sample_background_applied,
+            input_files=solvent_output_files if sample_background_applied else None,
+            save_figures=False,
         )
+        processing_failed = processing_failed or not incoherent_completed
 else:
     print("\n[SKIP] Step 4: Incoherent subtraction disabled.")
 
 print("\n" + "="*60)
-print("PROCESSING COMPLETE. Check the 'merged' folder.")
+print('PROCESSING FINISHED WITH ERRORS.' if processing_failed else "PROCESSING COMPLETE. Check the 'merged' folder.")
 print("="*60)
+if processing_failed:
+    raise SystemExit(1)

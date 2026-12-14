@@ -142,6 +142,50 @@ refreshes the review table without generating batch preview figures. Both caller
 provide `--help`. If `analysis_flags.add_id` is set, outputs use
 `analysis_<add_id>` instead of `analysis`.
 
+### Reviewed solvent subtraction
+
+Tab 8 now uses a solvent subtraction table rather than fitting an automatic
+background scale. Refresh the merged samples, mark solvent references (for
+example D2O or H2O), then check the samples to subtract. Choose a reference and
+a fixed factor between 0 and 1 for each sample; the default is 1. Multiple
+selected samples can receive the same assignment using the apply button.
+Selecting a sample or editing its factor previews the sample, scaled solvent
+and difference inside the GUI, including negative intensities. Previewing does
+not save figures or subtraction data.
+
+The saved `analysis/merged/background_subtraction_table.csv` is the source of
+the assignments: `sample,is_background,subtract,reference,factor`. Run background
+subtraction to save only checked samples as `*_sample_bg_subtracted.dat`.
+The calculation is `I_sample - factor * I_reference`, with propagated measurement
+errors and no fitted normalization or constant. Exact measured q matches are
+used; missing bins remain NaN on the sample grid. Headers retain input provenance
+and record the reference, factor, coverage and input hashes. No batch figures
+are saved. Background references themselves are not subtraction targets.
+
+The incoherent step follows solvent subtraction and uses only the selected,
+completed results whose assignments and inputs still match the table. Its
+separate button can run this later without repeating solvent subtraction. Signed
+measurements are retained and used in the residual constant fit, preserving the
+q grid. Old unrelated output files are not consumed.
+
+Both stages work without the GUI:
+
+```powershell
+# Create the CSV, optionally marking initial reference names in the config.
+python darepy/caller_merging.py $cfg --background-review-only --set "merging_settings.background_references=[D2O,H2O]"
+# Edit the CSV's flags, reference names and factors, then run the selected rows.
+python darepy/caller_merging.py $cfg --solvent-only
+# Optionally import a separately edited CSV without running processing.
+python darepy/caller_merging.py $cfg --background-review-only --apply-background-table "edited_background_table.csv"
+# Fit/subtract the residual incoherent signal afterwards.
+python darepy/caller_merging.py $cfg --incoherent-only
+```
+
+The older `background_sample`, `background_scale_region` and
+`background_scale_points` settings no longer control step 3. Existing experiment
+fields remain in the YAML report; the GUI saves marked reference names in
+`merging_settings.background_references`, with detailed assignments in the CSV.
+
 ### Configuration compatibility and experiment report
 
 The GUI and all callers share a compatibility check whenever they load a config.

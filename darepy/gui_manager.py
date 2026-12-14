@@ -20,6 +20,7 @@ if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
 from darepy.codes.merging_review_gui import MergingReview
+from darepy.codes.solvent_review_gui import SolventReview
 from darepy.codes.config_compatibility import ensure_config_compatible
 from darepy.codes.measurement_browser import MeasurementBrowser
 from darepy.codes.metadata_html import format_exclusion_selection, parse_exclusion_selection
@@ -249,6 +250,10 @@ class DarePyGUI:
             self.log_to_console(f"⚠️ Archiving warning: {e}")
 
     def refresh_ui(self):
+        if hasattr(self, 'solvent_review') and self.solvent_review.loaded:
+            self.solvent_review.commit()
+            self._solvent_review_snapshot = (self.solvent_review.analysis, self.solvent_review.rows,
+                                             self.solvent_review.dirty)
         if hasattr(self, 'merge_review') and self.merge_review.loaded:
             self._merge_review_snapshot = (self.merge_review.analysis, self.merge_review.rows,
                                            self.merge_review.dirty)
@@ -661,11 +666,11 @@ class DarePyGUI:
         s9, f9 = self.create_scrollable_tab(self.notebook, "8. Background subtraction")
         tk.Button(f9, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
-        tk.Button(f9, text="RUN BACKGROUND SUBTRACTION", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
-                  command=lambda: self.run_script("caller_merging.py", ('--background-only',))).pack(side="left", fill="x", expand=True, padx=2)
+        tk.Button(f9, text="RUN SELECTED SOLVENT SUBTRACTIONS", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
+                  command=self.run_reviewed_background).pack(side="left", fill="x", expand=True, padx=2)
         top_f = tk.LabelFrame(s9, text="Background Subtraction Controls", padx=10, pady=10, bg=bg)
         top_f.pack(fill="x", padx=10, pady=5)
-        tk.Label(top_f, text="Steps 3 and 4: subtract backgrounds from the existing merged curves.",
+        tk.Label(top_f, text="Step 3: reviewed solvent subtraction. Step 4: optional residual incoherent subtraction afterwards.",
                  bg=bg, anchor="w").pack(fill="x", pady=(0, 10))
         create_step_checkbox(top_f, 'run_step_3_sample_background')
 
@@ -681,27 +686,24 @@ class DarePyGUI:
         )
         sample_bg_options_f.pack(fill="x", padx=15, pady=(2, 8))
 
-        sample_bg_defaults = {
-            'background_sample': 'background_sample_name',
-            'background_scale_region': 'low_q',
-            'background_scale_points': 10,
-        }
-
-        for param_key, default_value in sample_bg_defaults.items():
-            cmt = get_comment(param_key)
-            self._create_field(
-                parent=sample_bg_options_f,
-                label=param_key,
-                value=m_data.get(param_key, default_value),
-                config_key='merging_settings',
-                path=(param_key,),
-                comment=cmt
-            )
+        self.solvent_review = SolventReview(sample_bg_options_f, self.merging_analysis_directory,
+            lambda: self.config_dict.get('merging_settings', {}).get('background_references', []),
+            self.log_to_console, on_saved=self.solvent_references_saved)
+        self.solvent_review.pack(fill='both', expand=True)
+        snapshot = getattr(self, '_solvent_review_snapshot', None)
+        if snapshot and snapshot[0] == self.merging_analysis_directory().resolve():
+            self.solvent_review.analysis, self.solvent_review.rows, self.solvent_review.dirty = snapshot
+            self.solvent_review.loaded = True
+            self.solvent_review.populate()
+        else:
+            self.root.after_idle(self.solvent_review.refresh)
 
         # ==========================================
         # STAGE 4: RESIDUAL INCOHERENT BACKGROUND FIT
         # ==========================================
         create_step_checkbox(top_f, 'run_step_4_incoherent')
+        tk.Button(top_f, text='RUN INCOHERENT SUBTRACTION ONLY (after solvent subtraction)',
+                  command=self.run_reviewed_incoherent).pack(anchor='w', padx=15, pady=4)
 
         # Subsection frame for background parameters
         incoherent_options_f = tk.Frame(top_f, bg=bg, padx=15)
@@ -729,6 +731,31 @@ class DarePyGUI:
                 comment=cmt
             )
 
+
+    def solvent_references_saved(self, references):
+        self.config_dict.setdefault('merging_settings', {})['background_references'] = references
+
+    def run_reviewed_background(self):
+        if getattr(self, '_active_process', None) is not None:
+            self.log_to_console('A script is already running. Wait for it to finish.')
+            return
+        if not self.solvent_review.save():
+            return
+        try:
+            from darepy.codes.solvent_subtraction import validate
+            validate(self.solvent_review.rows, require_selected=True)
+        except ValueError as error:
+            self.log_to_console(f'Solvent table: {error}')
+            return
+        self.entries['merging_settings'][('run_step_3_sample_background',)].set(True)
+        self.run_script('caller_merging.py', ('--solvent-only',))
+
+    def run_reviewed_incoherent(self):
+        if getattr(self, '_active_process', None) is not None:
+            self.log_to_console('A script is already running. Wait for it to finish.')
+            return
+        if self.solvent_review.save():
+            self.run_script('caller_merging.py', ('--incoherent-only',))
 
     def merging_analysis_directory(self):
         def value(section, key, default):

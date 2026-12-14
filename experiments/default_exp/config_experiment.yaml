@@ -236,6 +236,7 @@ analysis_flags:
 
 
 merging_settings:
+  background_references: [] # Mark references in the Background subtraction table
   _desc: |
     MERGING SETTINGS
     Parameters for stitching multiple detector distances into one I(q) curve.
@@ -256,12 +257,6 @@ merging_settings:
   automatic_overlap: true # Select overlap and clipping from data, ignoring manual skips
 
   run_step_3_sample_background: true
-  background_sample: EC
-  background_scale: 0.8
-  background_last_points_to_fit: 10
-  background_scale_mode: auto
-  background_scale_region: low_q
-  background_scale_points: 30
   
   run_step_4_incoherent: false    # Fit and subtract flat incoherent background
   last_points_to_fit: 10 # Points used for Porod/Background estimation

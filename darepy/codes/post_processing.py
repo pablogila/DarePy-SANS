@@ -966,7 +966,7 @@ def subtract_merged_background(
 
         file_path_data = os.path.join(path_merged_txt, file_short_name)
         try:
-            data = np.genfromtxt(file_path_data, delimiter=',', skip_header=1)
+            data = np.atleast_2d(np.loadtxt(file_path_data, delimiter=','))
             if data.ndim != 2 or data.shape[1] < 3:
                 raise ValueError('file must contain at least q, I, error')
             q = np.asarray(data[:, 0], dtype=float)
@@ -1107,21 +1107,20 @@ def subtract_merged_background(
 
 
 # %% subtract_incoherent
-def subtract_incoherent(path_dir_an, scale_subtraction, initial_last_points_fit=50, constancy_threshold=0.05, use_sample_background=True):
+def subtract_incoherent(path_dir_an, scale_subtraction, initial_last_points_fit=50, constancy_threshold=0.05, use_sample_background=True,
+                        input_files=None, save_figures=True):
     """
     Step 4: Subtract the residual incoherent flat background.
 
     When ``use_sample_background`` is True, Step 3 outputs
     (``*_sample_bg_subtracted.dat``) are used. Otherwise raw ``*_merged.dat``
-    files are used. The explicit flag prevents stale Step 3 files from a
-    previous run being consumed when Step 3 is disabled in the caller.
+    files are used. GUI/CLI callers pass the exact reviewed ``input_files``
+    from step 3, preventing unrelated stale results from being consumed.
+    Set ``save_figures=False`` to save data without batch plots.
     """
     import os
     import numpy as np
     import matplotlib.pyplot as plt
-    import scipy.optimize
-
-
     path_merged = os.path.join(path_dir_an, 'merged')
     path_merged_txt = os.path.join(path_merged, 'data_merged')
     path_merged_fig = os.path.join(path_merged, 'figures')
@@ -1144,13 +1143,17 @@ def subtract_incoherent(path_dir_an, scale_subtraction, initial_last_points_fit=
     else:
         files_to_process = raw_merged_files
 
+    if input_files is not None:
+        files_to_process = [name for name in files_to_process if name in set(input_files)]
+
     if not files_to_process:
         print("[ERROR] No data files found to perform background subtraction.")
         return
 
-    def flat_background_model(q_val, incoherent_val):
-        return np.full_like(q_val, incoherent_val)
-
+    if initial_last_points_fit < 1 or not np.isfinite(scale_subtraction) or scale_subtraction < 0:
+        print('[ERROR] Incoherent fit needs at least one point and a finite non-negative scale.')
+        return False
+    completed = 0
     for file_short_name in files_to_process:
         plt.close('all')
         base_name = file_short_name.replace('_sample_bg_subtracted.dat', '').replace('_merged.dat', '')
@@ -1159,12 +1162,12 @@ def subtract_incoherent(path_dir_an, scale_subtraction, initial_last_points_fit=
         print(f"\n[STEP 4] Subtracting residual incoherent signal from: {file_short_name}")
 
         try:
-            data = np.genfromtxt(file_path_data, delimiter=',', skip_header=1)
+            data = np.atleast_2d(np.loadtxt(file_path_data, delimiter=','))
             q, I, e = data[:, 0], data[:, 1], data[:, 2]
         except: continue
 
-        # Filter for positive intensities
-        mask = I > 0
+        # Signed measurements prevent upward bias in weak plateaus.
+        mask = np.isfinite(q) & np.isfinite(I) & np.isfinite(e) & (q > 0) & (e >= 0)
         q_pos, I_pos, e_pos = q[mask], I[mask], e[mask]
 
         # --- DYNAMIC FITTING ---
@@ -1177,21 +1180,31 @@ def subtract_incoherent(path_dir_an, scale_subtraction, initial_last_points_fit=
         f_e[f_e <= 0] = 1e-12
 
         try:
-            p0 = [np.mean(f_I)]
-            params, _ = scipy.optimize.curve_fit(
-                flat_background_model, f_q, f_I, p0=p0, sigma=f_e,
-                bounds=(0, np.max(f_I)*1.5)
-            )
-            # Apply slight 3% correction factor as per your preference
-            incoherent_fit = params[0] * scale_subtraction
+            if not len(f_I):
+                print(f'  [SKIP] {base_name}: no finite measurements for the incoherent fit.')
+                continue
+            weights = 1/f_e**2
+            incoherent_fit = max(0., float(np.sum(weights*f_I)/weights.sum())) * scale_subtraction
+            incoherent_error = abs(scale_subtraction) / np.sqrt(weights.sum())
 
             subtracted_I = I_pos - incoherent_fit
 
             # --- SAVE RESULTS ---
-            header = f'q (A-1), I_subtracted (1/cm), error (Residual incoherent subtracted: {incoherent_fit:.5f})'
+            with open(file_path_data, encoding='utf-8') as stream:
+                source_header = [line[1:].strip() for line in stream if line.startswith('#')]
+            header = '\n'.join(source_header + [
+                f'Residual incoherent subtraction: {incoherent_fit:.8g} +/- {incoherent_error:.5g}; source={file_short_name}',
+                'Fit uses signed high-q measurements; original q grid and missing bins retained'])
             suffix = "_subtracted.dat"
             file_out = os.path.join(path_merged_txt, f"{base_name}{suffix}")
-            np.savetxt(file_out, np.column_stack((q_pos, subtracted_I, e_pos)), delimiter=',', header=header)
+            output = data.copy()
+            output[:, 1] = I - incoherent_fit
+            output[:, 2] = np.hypot(e, incoherent_error)
+            np.savetxt(file_out, output, delimiter=',', header=header)
+            completed += 1
+
+            if not save_figures:
+                continue
 
             # --- PLOT RESULTS ---
             fig, ax = plt.subplots(figsize=(9, 6))
@@ -1213,4 +1226,4 @@ def subtract_incoherent(path_dir_an, scale_subtraction, initial_last_points_fit=
             print(f"  [ERROR] Fit failed for {base_name}: {err}")
 
     print("Background subtraction process completed.")
-    return True
+    return completed == len(files_to_process)
