@@ -4,8 +4,9 @@ import hashlib
 import json
 from pathlib import Path
 import numpy as np
+from .background_preparation import METHODS, prepare_background
 
-COLUMNS = ('sample', 'is_background', 'subtract', 'reference', 'factor')
+COLUMNS = ('sample', 'is_background', 'subtract', 'reference', 'factor', 'preparation')
 TABLE_NAME = 'background_subtraction_table.csv'
 
 
@@ -24,6 +25,9 @@ def _boolean(value):
 
 def normalize(row):
     result = {key: row.get(key, '') for key in COLUMNS}
+    result['preparation'] = row.get('preparation') or 'measured'
+    if result['preparation'] not in METHODS:
+        raise ValueError('Background preparation must be measured, fill_gaps or flat.')
     result['sample'] = str(result['sample']).strip()
     if not result['sample'] or Path(result['sample']).name != result['sample'] or any(c in result['sample'] for c in '/\\'):
         raise ValueError('Sample names must match merged filenames, without a path.')
@@ -44,7 +48,7 @@ def normalize(row):
 def read_table(filename):
     with Path(filename).open(encoding='utf-8-sig', newline='') as stream:
         reader = csv.DictReader(stream)
-        if not set(COLUMNS).issubset(reader.fieldnames or []):
+        if not set(COLUMNS[:-1]).issubset(reader.fieldnames or []):
             raise ValueError('Background table must have columns: ' + ', '.join(COLUMNS))
         rows = [normalize(row) for row in reader]
     if len({row['sample'] for row in rows}) != len(rows):
@@ -61,7 +65,7 @@ def discover(analysis, selection=None, references=()):
     for file in sorted(folder.glob('*_merged.dat')):
         name = file.name[:-len('_merged.dat')]
         rows.append(previous.get(name, dict(sample=name, is_background=name in references,
-                                            subtract=False, reference='', factor=1.)))
+                                            subtract=False, reference='', factor=1.,preparation='measured')))
     missing = {name for name,row in previous.items() if row['subtract']} - {row['sample'] for row in rows}
     if missing:
         raise ValueError('Selected merged samples are missing: ' + ', '.join(sorted(missing)))
@@ -134,12 +138,17 @@ def subtract(sample, background, factor):
     return result, len(i)
 
 
-def preview(analysis, row):
+def preview(analysis, row, rows=None, with_report=False):
     row = normalize(row)
     sample = load_curve(analysis, row['sample'])
     background = load_curve(analysis, row['reference'])
+    if rows is None:
+        rows = read_table(table_path(analysis)) if table_path(analysis).is_file() else []
+    reference = next((r for r in rows if r['sample']==row['reference']),{})
+    background,report = prepare_background(background,reference.get('preparation','measured'),sample[:,0])
     result, count = subtract(sample, background, row['factor'])
-    return sample, background, result, count
+    result_tuple = (sample, background, result, count)
+    return result_tuple+(report,) if with_report else result_tuple
 
 
 def run(analysis, rows=None):
@@ -154,7 +163,7 @@ def run(analysis, rows=None):
     for row in rows:
         if not row['subtract']:
             continue
-        sample, background, result, count = preview(analysis, row)
+        sample, background, result, count, preparation = preview(analysis, row, rows, with_report=True)
         if not count:
             raise ValueError(f"{row['sample']}: no matching measured q bins with {row['reference']}; no files saved.")
         source = folder / f"{row['sample']}_merged.dat"
@@ -164,10 +173,14 @@ def run(analysis, rows=None):
             'Solvent background subtraction: I_out = I_sample - factor * I_background; no fitted normalization or offset',
             f"Solvent reference: {row['reference']}; factor={row['factor']:.12g}; matched bins={count}/{len(sample)}",
             'Errors: sqrt(sample_error^2 + factor^2 * background_error^2); factor treated as fixed',
-            'Exact measured q matches only; unmatched/NaN bins remain NaN; signed intensities retained',
+            ('Exact measured q matches only; unmatched/NaN bins remain NaN; signed intensities retained'
+             if preparation['method']=='measured' else
+             'Prepared solvent estimates used within measured reference q coverage; sample missing bins remain NaN; signed results retained'),
+            'Background preparation: '+json.dumps(preparation,sort_keys=True),
             f'Sample SHA256: {hashlib.sha256(source.read_bytes()).hexdigest()}',
             f'Reference SHA256: {hashlib.sha256(reference.read_bytes()).hexdigest()}',
             'Solvent assignment: ' + json.dumps(dict(sample=row['sample'],reference=row['reference'],factor=row['factor'],
+                background_preparation=preparation,
                 sample_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
                 reference_sha256=hashlib.sha256(reference.read_bytes()).hexdigest()),sort_keys=True),
         ])
@@ -180,9 +193,16 @@ def run(analysis, rows=None):
     return [filename.name for filename, _, _ in pending]
 
 
-def current_outputs(analysis):
+def current_outputs(analysis, samples=None):
     """Return only selected, completed outputs matching the current review."""
-    rows = validate(read_table(table_path(analysis)),require_selected=True)
+    rows = read_table(table_path(analysis))
+    if samples is not None:
+        requested=set(samples)
+        missing=requested-{r['sample'] for r in rows}
+        if missing:
+            raise ValueError('No solvent assignment for: '+', '.join(sorted(missing)))
+        rows=[dict(r,subtract=r['sample'] in requested) for r in rows]
+    rows = validate(rows,require_selected=True)
     folder = Path(analysis)/'merged/data_merged'
     files=[]
     for row in rows:
@@ -197,6 +217,11 @@ def current_outputs(analysis):
         expected=dict(sample=row['sample'],reference=row['reference'],factor=row['factor'],
             sample_sha256=hashlib.sha256((folder/f"{row['sample']}_merged.dat").read_bytes()).hexdigest(),
             reference_sha256=hashlib.sha256((folder/f"{row['reference']}_merged.dat").read_bytes()).hexdigest())
+        reference_row=next(r for r in rows if r['sample']==row['reference'])
+        _,preparation=prepare_background(load_curve(analysis,row['reference']),reference_row['preparation'],
+                                         load_curve(analysis,row['sample'])[:,0])
+        if record is not None and ('background_preparation' in record or preparation['method']!='measured'):
+            expected['background_preparation']=preparation
         if record != expected:
             raise ValueError(f"{row['sample']}: solvent assignment or merged input changed; rerun solvent subtraction first.")
         files.append(file.name)

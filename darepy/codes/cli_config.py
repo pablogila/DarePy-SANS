@@ -18,7 +18,7 @@ def add_options(parser):
 
 
 def normalize_paths(args):
-    for name in ('config', 'apply_exclusions', 'apply_table', 'apply_background_table'):
+    for name in ('config', 'apply_exclusions', 'apply_table', 'apply_background_table', 'apply_incoherent_table'):
         value = getattr(args, name, None)
         if value:
             setattr(args, name, str(Path(value).resolve()))

@@ -47,18 +47,22 @@ modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--merging-only', action='store_true', help='Run step 2 using the saved review table.')
 modes.add_argument('--background-only', action='store_true', help='Run enabled background steps 3 and 4 only.')
 modes.add_argument('--solvent-only', action='store_true', help='Run reviewed solvent subtraction only; leave incoherent subtraction for later.')
-modes.add_argument('--incoherent-only', action='store_true', help='Run step 4 only on reviewed, completed solvent-subtraction outputs.')
+modes.add_argument('--incoherent-only', action='store_true', help='Run step 4 using per-sample choices of merged or solvent-subtracted input.')
+modes.add_argument('--incoherent-review-only', action='store_true', help='Create/refresh the editable incoherent subtraction CSV without processing.')
 modes.add_argument('--review-only', action='store_true', help='Create/save CSV and HTML review tables, without merging or plotting.')
 modes.add_argument('--background-review-only', action='store_true', help='Create/refresh the editable solvent subtraction CSV, without processing curves.')
 parser.add_argument('--apply-background-table', metavar='CSV', help='Import an edited solvent subtraction table.')
+parser.add_argument('--apply-incoherent-table', metavar='CSV', help='Import an edited incoherent subtraction table.')
 parser.add_argument('--refresh-table', action='store_true', help='Refresh the inventory, preserving choices; accept missing-file removal.')
 parser.add_argument('--apply-table', metavar='CSV', help='Use selections from an edited merging CSV.')
 args = parser.parse_args()
 normalize_paths(args)
-if (args.background_only or args.background_review_only or args.incoherent_only or args.solvent_only) and (args.refresh_table or args.apply_table or args.include_scans or args.exclude_scans):
+if (args.background_only or args.background_review_only or args.incoherent_only or args.incoherent_review_only or args.solvent_only) and (args.refresh_table or args.apply_table or args.include_scans or args.exclude_scans):
     parser.error('Merge-selection edits cannot be combined with background processing modes.')
 if args.apply_background_table and not (args.background_only or args.background_review_only or args.solvent_only):
     parser.error('Use --apply-background-table with a solvent/background mode.')
+if args.apply_incoherent_table and not (args.incoherent_only or args.incoherent_review_only):
+    parser.error('Use --apply-incoherent-table with --incoherent-only or --incoherent-review-only.')
 ext_cfg = update_config(args, load_config())
 if args.check_config:
     print('Configuration check complete. No curves processed.')
@@ -78,6 +82,12 @@ if scripts_dir not in sys.path:
 
 
 m_set = dict(ext_cfg.get('merging_settings', {}))
+if args.incoherent_review_only or args.apply_incoherent_table:
+    from darepy.codes import incoherent_subtraction as incoherent
+    selection=incoherent.read_table(args.apply_incoherent_table) if args.apply_incoherent_table else None
+    rows=incoherent.discover(path_dir_an,selection,m_set)
+    print('Incoherent subtraction table:',incoherent.save_table(path_dir_an,rows))
+    if args.incoherent_review_only:raise SystemExit(0)
 if args.background_review_only or args.apply_background_table:
     from darepy.codes import solvent_subtraction as solvent
     selection = solvent.read_table(args.apply_background_table) if args.apply_background_table else None
@@ -182,31 +192,13 @@ else:
 # FUNCTION 4: RESIDUAL INCOHERENT SUBTRACTION
 # ==========================================
 if m_set.get('run_step_4_incoherent', False):
-    if step_3_requested and not sample_background_applied:
-        print(
-            "\n[SKIP] Step 4: Step 3 was requested but did not complete successfully. "
-            "Residual incoherent subtraction was not run on uncorrected data."
-        )
-    else:
-        if not sample_background_applied:
-            from darepy.codes import solvent_subtraction as solvent
-            try:
-                solvent_output_files = solvent.current_outputs(path_dir_an)
-                sample_background_applied = True
-            except (ValueError, OSError) as error:
-                raise SystemExit(f'[INCOHERENT] {error}')
-        last_points = int(m_set.get('last_points_to_fit', 10))
-        scale_subtraction = float(m_set.get('scale_subtraction', 1.0))
-        print(f"\n[STEP 4] Subtracting residual incoherent background (Last {last_points} pts)...")
-        incoherent_completed = pp.subtract_incoherent(
-            path_dir_an,
-            scale_subtraction,
-            initial_last_points_fit=last_points,
-            use_sample_background=sample_background_applied,
-            input_files=solvent_output_files if sample_background_applied else None,
-            save_figures=False,
-        )
-        processing_failed = processing_failed or not incoherent_completed
+    from darepy.codes import incoherent_subtraction as incoherent
+    print('\n[STEP 4] Applying the reviewed per-sample incoherent table; solvent subtraction is optional.')
+    try:
+        incoherent.run(path_dir_an)
+    except (ValueError,OSError) as error:
+        print(f'[INCOHERENT ERROR] {error}')
+        processing_failed=True
 else:
     print("\n[SKIP] Step 4: Incoherent subtraction disabled.")
 
