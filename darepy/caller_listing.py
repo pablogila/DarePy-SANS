@@ -108,6 +108,8 @@ if __name__ == "__main__":
             'scripts_dir': ext_cfg['analysis_paths']['scripts_dir'],
             'add_id': ext_cfg.get('analysis_flags', {}).get('add_id', ''),
             'exclude_files': ext_cfg['pipeline_control'].get('exclude_files', []),
+            'sum_repeated_2d_runs': ext_cfg['pipeline_control'].get('sum_repeated_2d_runs', False),
+            'merge_names': ext_cfg['pipeline_control'].get('merge_names', {}),
             'force_reintegrate': ext_cfg.get('pipeline_control', {}).get('force_reintegrate', False),
         }
     }

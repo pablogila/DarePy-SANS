@@ -24,15 +24,13 @@ import sys # Added for sys.exit in case of critical errors
 _CACHED_CONFIG = None
 _CACHED_REGISTRY = None
 
-def load_hdf(path_hdf_raw, hdf_name, which_property):
+def get_hdf_path(which_property):
     """
-    Loads a specific property from an HDF5 file.
-    Automatically pulls the instrument name and monitor path from the YAML
-    registries without requiring them as function arguments.
+    Returns the internal HDF5 path for a property of the active instrument,
+    resolved from the YAML registries. Returns None if the property is unknown.
     """
     global _CACHED_CONFIG, _CACHED_REGISTRY
 
-    # Inside load_hdf in utils.py
     if _CACHED_CONFIG is None or _CACHED_REGISTRY is None:
         # Calling without arguments lets the functions check sys.argv[1]
         _CACHED_CONFIG = load_config()
@@ -46,8 +44,6 @@ def load_hdf(path_hdf_raw, hdf_name, which_property):
     except KeyError:
         print(f"\n[ERROR] 'monitor_path' is missing for {instrument} in instrument_registry.yaml!")
         sys.exit(1)
-
-    full_hdf_path = os.path.join(path_hdf_raw, hdf_name)
 
     # 3. HDF5 PATH DICTIONARIES
     PATHS = {
@@ -105,13 +101,52 @@ def load_hdf(path_hdf_raw, hdf_name, which_property):
         }
     }
 
+    if which_property not in PATHS[instrument]:
+        return None
+    return PATHS[instrument][which_property]
+
+
+def _added_dir():
+    """Path to the <analysis>/added/ folder of the active (cached) experiment."""
+    path_dir = _CACHED_CONFIG['analysis_paths']['project_base']
+    add_id = _CACHED_CONFIG.get('analysis_flags', {}).get('add_id', '')
+    if add_id:
+        return os.path.join(path_dir, f'analysis_{add_id}/added')
+    return os.path.join(path_dir, 'analysis/added')
+
+
+def load_hdf(path_hdf_raw, hdf_name, which_property):
+    """
+    Loads a specific property from an HDF5 file.
+    Automatically pulls the instrument name and monitor path from the YAML
+    registries without requiring them as function arguments.
+    """
+    global _CACHED_CONFIG, _CACHED_REGISTRY
+
+    # Inside load_hdf in utils.py
+    if _CACHED_CONFIG is None or _CACHED_REGISTRY is None:
+        # Calling without arguments lets the functions check sys.argv[1]
+        _CACHED_CONFIG = load_config()
+        _CACHED_REGISTRY = load_instrument_registry()
+
+    # 2. DYNAMICALLY PULL FROM YAML
+    hdf_internal_path = get_hdf_path(which_property)
+    if hdf_internal_path is None:
+        return None
+
+    instrument = _CACHED_CONFIG['instrument_setup']['which_instrument']
+
+    full_hdf_path = os.path.join(path_hdf_raw, hdf_name)
+
+    # Repeated 2D runs may have been summed into <analysis>/added/ by
+    # sum_repeated_runs; fall back to that folder when the file is not in raw_data.
+    if not os.path.exists(full_hdf_path):
+        candidate = os.path.join(_added_dir(), hdf_name)
+        if os.path.exists(candidate):
+            full_hdf_path = candidate
+
     try:
         with h5py.File(full_hdf_path, 'r') as file_hdf:
-
-            if which_property not in PATHS[instrument]:
-                return None
-
-            hdf_internal_path = PATHS[instrument][which_property]
 
             if which_property == 'temp_S' and hdf_internal_path not in file_hdf:
                 return 'unknown'

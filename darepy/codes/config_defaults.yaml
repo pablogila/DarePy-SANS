@@ -18,6 +18,8 @@ pipeline_control:
   wavelength: auto
   target_detector_distances: all
   exclude_files: ''
+  sum_repeated_2d_runs: false # Sums 2D frames, beam-monitor counts and counting timers of repeated runs (same sample + instrument parameters) before reduction
+  merge_names: {} # Rename sample names so runs with related names (e.g. 'Cd' vs 'Cd bis') merge into one group: {alias: canonical_name}
   live_monitoring: false
   monitor_interval: 10
 rename_samples:

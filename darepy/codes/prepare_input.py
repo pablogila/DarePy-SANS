@@ -13,13 +13,14 @@ import pickle
 from tabulate import tabulate
 from metadata_html import write_measurement_html
 from utils import find_hdf_by_identifier, parse_scan_list, load_hdf, create_analysis_folder, save_results, load_thickness
+from sum_repeated_runs import sum_repeated_runs
 
 def list_files(config, result):
     # Initialize dictionary for storing metadata
     class_files = {'name_hdf': [], 'scan': [], 'sample_name': [], 'date': [], 'start_time': [],
                    'end_time': [], 'att': [],
         'beamstop_y': [], 'coll_m': [], 'wl_A': [], 'detx_m': [],
-        'dety_m': [],  'moni_e4': [], 'time_s': [], 'thickness_cm': [],
+        'dety_m': [],  'moni_e4': [], 'flux_monit': [], 'time_s': [], 'thickness_cm': [],
         'frame_nr': []}
     if config['experiment']['sample_environment']['electromagnet']:
         class_files['B_T'] = []
@@ -63,6 +64,17 @@ def list_files(config, result):
 
     files = sorted(list(files_dict.values()))
 
+    # --- Sum repeated 2D runs (pre-reduction step) ---
+    merged_files = []
+    if config['analysis'].get('sum_repeated_2d_runs', False):
+        merged = sum_repeated_runs(config, files_dict)
+        merged_files = merged['files']
+        merged_source_scans = merged['source_scans']
+        # The merged files replace the original runs in the processing list,
+        # so the same data is never processed twice.
+        files = [f for f in files if int(re.findall(r"\D(\d{6})\D", f)[0]) not in merged_source_scans]
+        files = files + merged_files
+
     for file in files:
         scan_nr = int(re.findall(r"\D(\d{6})\D", file)[0])
 
@@ -76,6 +88,7 @@ def list_files(config, result):
         class_files['coll_m'].append(load_hdf(path_hdf_raw, file, 'coll'))
         class_files['time_s'].append(load_hdf(path_hdf_raw, file, 'time'))
         class_files['moni_e4'].append(load_hdf(path_hdf_raw, file, 'moni'))
+        class_files['flux_monit'].append(load_hdf(path_hdf_raw, file, 'flux_monit'))
         class_files['detx_m'].append(load_hdf(path_hdf_raw, file, 'detx'))
         class_files['dety_m'].append(load_hdf(path_hdf_raw, file, 'dety'))
         class_files['wl_A'].append(round(load_hdf(path_hdf_raw, file, 'wl')))

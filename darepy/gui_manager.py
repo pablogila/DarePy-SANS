@@ -321,6 +321,10 @@ class DarePyGUI:
 
         for k, v in data.items():
             if str(k).startswith("_"): continue
+            if config_key == 'pipeline_control' and str(k) == 'sum_repeated_2d_runs':
+                continue  # rendered manually in fill_notebook
+            if config_key == 'pipeline_control' and str(k) == 'merge_names':
+                continue  # rendered manually via _build_merge_names_editor
 
             inline_comment = ""
             if hasattr(data, 'ca') and k in data.ca.items:
@@ -406,6 +410,22 @@ class DarePyGUI:
         self.pipeline_tab = self.notebook.tabs()[-1]
         self.pipeline_scroll = s2.master
         self.build_config_area(s2, "Pipeline Control", "pipeline_control")
+        # "Sum repeated 2D runs": pre-reduction option, rendered manually for its
+        # readable label and tooltip.
+        sum_runs_frame = tk.Frame(s2, bg=s2.cget('bg'))
+        sum_runs_frame.pack(fill="x", padx=10, pady=5, anchor="w")
+        self.sum_repeated_runs_var = tk.BooleanVar(
+            value=self.config_dict.get('pipeline_control', {}).get('sum_repeated_2d_runs', False))
+        tk.Checkbutton(sum_runs_frame, text="Sum repeated 2D runs",
+                       variable=self.sum_repeated_runs_var, bg=s2.cget('bg')).pack(side="left")
+        tk.Label(sum_runs_frame,
+                 text="  # Sums the 2D detector frames, beam-monitor counts and counting timers of repeated runs "
+                      "sharing the same sample name and instrument parameters, before reduction.",
+                 font=("Arial", 8, "italic"), fg="#888", bg=s2.cget('bg'), wraplength=760).pack(side="left", padx=5)
+        self.entries['pipeline_control'][('sum_repeated_2d_runs',)] = self.sum_repeated_runs_var
+        # "Merge Sample Names": alias -> canonical name pairs, rendered next to the
+        # checkbox so runs with related names (e.g. 'Cd' vs 'Cd bis') merge together.
+        self._build_merge_names_editor(s2)
         self.measurement_view = MeasurementBrowser(
             s2, lambda: self.merging_analysis_directory() / 'all_files.html',
             self.measurement_exclusions, self.set_measurement_exclusions, self.log_to_console)
@@ -885,6 +905,47 @@ class DarePyGUI:
             self.entries[m_key][(s_key, k)] = e
             tk.Button(r, text=" 🗑️ ", bg="#f44336", fg="white", font=("Arial", 7),
                       command=lambda mk=m_key, sk=s_key, item=k: self.remove_dict_item(mk, sk, item)).pack(side="right")
+
+    def _build_merge_names_editor(self, parent):
+        """Render the 'Merge Sample Names' alias->canonical pair editor (placed next
+        to the 'Sum repeated 2D runs' checkbox). Renamed runs are grouped together
+        and merged; reuses remove_dict_item for the per-row removal."""
+        bg = self.root.cget('bg')
+        m_key, s_key = 'pipeline_control', 'merge_names'
+        if m_key not in self.entries: self.entries[m_key] = {}
+        g = tk.LabelFrame(parent, text="Merge Sample Names", padx=10, pady=10, bg=bg, fg="#e67e22", font=("Arial", 10, "bold"))
+        g.pack(fill="x", padx=10, pady=5)
+        tk.Label(g, text="Rename a sample name so that runs with different but related names (e.g. 'Cd' and 'Cd bis') are merged into one group.",
+                 font=("Arial", 8, "italic"), fg="#888", bg=bg, wraplength=760).pack(fill="x", pady=(0, 6), anchor="w")
+
+        d_dict = self.config_dict.get(m_key, {}).get(s_key, {}) or {}
+        af = tk.Frame(g, bg=bg); af.pack(fill="x", pady=(0, 8))
+        tk.Label(af, text="Name in file", width=17, font=("Arial", 8, "bold"), bg=bg, anchor="w").pack(side="left")
+        tk.Label(af, text="Merge into", width=15, font=("Arial", 8, "bold"), bg=bg, anchor="w").pack(side="left")
+        nn = tk.Entry(af, width=25); nn.insert(0, "e.g. Cd bis")
+        nn.pack(side="left", padx=2)
+        nv = tk.Entry(af, width=15); nv.insert(0, "e.g. Cd")
+        nv.pack(side="left", padx=2)
+        tk.Button(af, text=" + ", bg="#4CAF50", fg="white", font=("Arial", 9, "bold"),
+                  command=lambda: self._add_merge_name(nn, nv)).pack(side="left", padx=5)
+
+        for k, v in d_dict.items():
+            if str(k).startswith("_"): continue
+            r = tk.Frame(g, bg=bg); r.pack(fill="x", pady=2)
+            tk.Label(r, text=k, width=30, anchor="w", bg=bg).pack(side="left")
+            e = tk.Entry(r, width=20); e.insert(0, str(v)); e.pack(side="left")
+            self.entries[m_key][(s_key, k)] = e
+            tk.Button(r, text=" 🗑️ ", bg="#f44336", fg="white", font=("Arial", 7),
+                      command=lambda mk=m_key, sk=s_key, item=k: self.remove_dict_item(mk, sk, item)).pack(side="right")
+
+    def _add_merge_name(self, nn, nv):
+        n, v = nn.get().strip(), nv.get().strip()
+        if not n or not v or n == v:
+            self.log_to_console("⚠️ Enter the name in the file and a different name to merge it into.")
+            return
+        d = self.config_dict.setdefault('pipeline_control', {}).setdefault('merge_names', {})
+        d[n] = v
+        self.save_data(); self.refresh_ui()
 
     # --- ACTION METHODS ---
     def run_mask_trans_for_dist(self, dist):
