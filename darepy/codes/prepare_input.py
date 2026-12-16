@@ -65,15 +65,15 @@ def list_files(config, result):
     files = sorted(list(files_dict.values()))
 
     # --- Sum repeated 2D runs (pre-reduction step) ---
-    merged_files = []
+    added_files = []
     if config['analysis'].get('sum_repeated_2d_runs', False):
-        merged = sum_repeated_runs(config, files_dict)
-        merged_files = merged['files']
-        merged_source_scans = merged['source_scans']
-        # The merged files replace the original runs in the processing list,
+        added = sum_repeated_runs(config, files_dict)
+        added_files = added['files']
+        added_source_scans = added['source_scans']
+        # The added files replace the original runs in the processing list,
         # so the same data is never processed twice.
-        files = [f for f in files if int(re.findall(r"\D(\d{6})\D", f)[0]) not in merged_source_scans]
-        files = files + merged_files
+        files = [f for f in files if int(re.findall(r"\D(\d{6})\D", f)[0]) not in added_source_scans]
+        files = files + added_files
 
     for file in files:
         scan_nr = int(re.findall(r"\D(\d{6})\D", file)[0])
@@ -252,7 +252,11 @@ def check_calibration_dependency(calib_key, file_id, class_det, config, det_stri
         if target is None: continue
 
         # --- STRICT LOCAL SEARCH ---
-        found_hdf = find_hdf_by_identifier(target, class_det)
+        # prefer_longest=True: when several runs share a sample name (e.g. the
+        # original runs plus their '_sum.hdf'), use the one with the longest
+        # counting time, i.e. the best statistics. This keeps the calibration
+        # standard robust to file ordering.
+        found_hdf = find_hdf_by_identifier(target, class_det, prefer_longest=True)
 
         if found_hdf:
             print(f"  [OK] '{calib_key}' mapped to '{found_hdf}' at {det_string.replace('p', '.')}m.")

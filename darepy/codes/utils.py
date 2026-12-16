@@ -369,11 +369,17 @@ def get_flexible_value(config_block, sample_name, default_fallback=None):
 
     return config_block.get('default', default_fallback)
 
-def find_hdf_by_identifier(identifier, class_all_files):
+def find_hdf_by_identifier(identifier, class_all_files, prefer_longest=False):
     """
     Finds an HDF5 filename whether the identifier is a
     sample_name (str) or a scan_number (int).
     Includes automatic whitespace cleaning for robust string matching.
+
+    If prefer_longest is True and the identifier is a sample name, the
+    candidate with the longest counting time (best statistics) is returned
+    instead of the first match. This makes standard selection robust to the
+    order of files in the list and naturally selects summed ('_sum.hdf')
+    files over their individual runs.
     """
     if identifier is None:
         return None
@@ -392,7 +398,13 @@ def find_hdf_by_identifier(identifier, class_all_files):
         clean_sample_list = [str(name).strip() for name in class_all_files['sample_name']]
 
         if clean_target in clean_sample_list:
-            idx = clean_sample_list.index(clean_target)
+            matching = [i for i, name in enumerate(clean_sample_list) if name == clean_target]
+            if prefer_longest and 'time_s' in class_all_files:
+                # Prefer the run with the longest counting time (best statistics);
+                # this naturally selects summed ('_sum.hdf') files over their runs.
+                idx = max(matching, key=lambda i: class_all_files['time_s'][i])
+            else:
+                idx = matching[0]
             return class_all_files['name_hdf'][idx]
 
     # If not found in either column
